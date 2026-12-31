@@ -131,7 +131,7 @@ def record(firm, accounts, cards, row, choice):
     sale = route=="sale"
     card = resolve(cards,tax,choice)
     dates = dict(issue=f["issue"])
-    for key in ("operation","due") + (() if sale else ("received",)):
+    for key in ("operation",) + (() if sale else ("received",)):
         value = choice.get(key)
         require(value, "missing_"+key)
         try:
@@ -139,6 +139,17 @@ def record(firm, accounts, cards, row, choice):
         except ValueError:
             raise ValueError("invalid_date") from None
         dates[key] = value
+    due = choice.get("due")
+    if due is None or (isinstance(due, str) and not due.strip()):
+        dates["due"] = dates["operation"]
+    else:
+        require(isinstance(due, str), "invalid_date")
+        due = due.strip()
+        try:
+            require(date.fromisoformat(due).isoformat()==due, "date")
+        except ValueError:
+            raise ValueError("invalid_date") from None
+        dates["due"] = due
     require(choice.get("payment")=="transfer" and f.get("payment","") in ("","transfer"), "payment")
     doc = dict(f,dates=dates,payment="transfer",digest=row["digest"])
     doc["tradeRead"] = any(k in f for k in gemini.TRADE)

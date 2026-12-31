@@ -69,11 +69,12 @@ def fields(text):
     result = {"kind": next((k for k, rule in TYPES if re.search(rule, title)), "other")}
     issues = ["multiple_documents"] if len(headings)>1 else []
     patterns = {
-        "number": rf"(?:{HEADER}|numer faktury) *(?:nr\.?|no\.?|:) *:? *([a-z0-9][a-z0-9./_-]*)",
+        "number": (rf"(?:{HEADER}|numer faktury) *(?:(?:nr\.?|no\.?|:) *:? *([a-z0-9][a-z0-9./_-]*)"
+                   r"| +(?!(?:nr|no|vat|pro|koryguj|zaliczk|sprzeda|podstaw|rozlicz)\b)([a-z0-9]*[0-9][a-z0-9./_-]*))"),
         "seller": r"(?:sprzedawca|seller) *:? *(?:nip *:?)? *((?:pl *)?[0-9 -]+)",
         "buyer": r"(?:nabywca|buyer) *:? *(?:nip *:?)? *((?:pl *)?[0-9 -]+)",
         "part": r"(?:strona|page|str\.) *:? *(\d{1,4}) *(?:/|z|of) *(\d{1,4})\b",
-        "issue": (r"\b(?:data wystawienia(?: faktury)?|issue date|date of issue) *:? *"
+        "issue": (r"\b(?:data wystawienia(?: faktury)?|issue date|date of issue)\s*:?\s*"
                   r"(\d{4}[./-]\d\d[./-]\d\d|\d\d[./-]\d\d[./-]\d{4})\b"),
     }
     codes = set(re.findall(r"\b[a-z0-9]{10}-[0-9]{8}-[a-z0-9]{12}-[a-z0-9]{2}\b",text))
@@ -103,8 +104,11 @@ def fields(text):
                 value = found[0]
                 if key == "part":
                     value = list(map(int, value))
-                elif key in ("seller", "buyer"):
-                    value = nip(value)
+                else:
+                    if isinstance(value, tuple):
+                        value = next((v for v in value if v), "")
+                    if key in ("seller", "buyer"):
+                        value = nip(value)
                 result[key] = value
             except ValueError:
                 issues.append("invalid_" + key)
@@ -118,6 +122,8 @@ def fields(text):
             issues.append("invalid_date")
     if "part" not in result and re.search(r"\b(?:strona|page)\b", text):
         issues.append("pagination")
+    if not headings and re.search(r"(?m)^przyczyna korekty\s*:", text):
+        result["correctionContinuation"] = True
     return dict(result, issues=issues)
 
 
@@ -147,6 +153,9 @@ def split(pages, starts=None):
             new = not (groups and part and part[0] > 1
                        and pages[index-2].get("part") == [part[0]-1, part[1]]
                        and len(groups[-1]) == part[0]-1)
+        if new and starts is None and groups and not part and page.get("correctionContinuation"):
+            if pages[groups[-1][0]-1].get("kind") == "correction":
+                new = False
         if new and starts is None and groups and not part and not page["issues"]:
             first=pages[groups[-1][0]-1]
             if (page.get("ksef") and page["ksef"]==first.get("ksef") and

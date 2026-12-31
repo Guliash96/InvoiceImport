@@ -245,9 +245,9 @@ class Booking(W.QDialog):
         left.addWidget(item(t("Daty dokumentu|Дати документа")))
         keys = ["operation","due"]+([] if self.sale else ["received"])
         default = f["issue"] if parent.demo else ""
-        self.dates = grid_fields(left,[(k,t("missing_"+k),a.get(k,f.get(k,default))) for k in keys])
-        for edit in self.dates.values():
-            edit.setPlaceholderText("YYYY-MM-DD")
+        self.dates = grid_fields(left,[(k,t("due_optional" if k=="due" else "missing_"+k),a.get(k,f.get(k,default))) for k in keys])
+        for key, edit in self.dates.items():
+            edit.setPlaceholderText("YYYY-MM-DD" if key!="due" else t("YYYY-MM-DD (jak data operacji)|YYYY-MM-DD (як дата операції)"))
         left.addStretch()
         self.confirm = W.QCheckBox(t("Potwierdzam dane, daty i płatność przelewem|Дані, дати й оплату переказом перевірено"))
         left.addWidget(self.confirm)

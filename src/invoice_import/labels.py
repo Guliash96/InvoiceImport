@@ -117,6 +117,16 @@ for prefix in ("seller","buyer"):
         LABELS[prefix+suffix]=label_text
 
 
+LABELS.update({
+    "due_optional":"Termin płatności (opcjonalnie)|Строк оплати (необов’язково)",
+    "not_checked":"Nie potwierdzono|Не підтверджено",
+    "auto_saved":"Zapisano automatycznie|Записано автоматично",
+    "anomalies":"Anomalie do sprawdzenia|Аномалії на перевірку",
+    "skipped_foreign":"Pominięto faktury innych firm|Пропущено фактур інших фірм",
+    "local_only":"Tylko lokalnie|Лише локально",
+})
+
+
 def label(key, language):
     parts = LABELS.get(key, key).split("|")
     return parts[-1 if language == "UA" else 0]

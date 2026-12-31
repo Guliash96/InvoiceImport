@@ -42,6 +42,7 @@ class Window(W.QMainWindow):
         self.history_keys = set()
         self.cloud=None
         self.session = self.worker = self.index = None
+        self.show_foreign = False
         self.texts, self.combos = [], []
         self.pending = {}
         self.baseline = None
@@ -143,6 +144,8 @@ class Window(W.QMainWindow):
         for selector in (self.route_filter,self.kind_filter):
             queue.addWidget(selector)
             selector.currentIndexChanged.connect(self.refresh)
+        self.foreign_button = self.button(queue, "", self.toggle_foreign)
+        self.foreign_button.hide()
         self.queue = W.QListWidget()
         queue.addWidget(self.queue)
         self.queue.currentRowChanged.connect(self.select)
@@ -297,6 +300,8 @@ class Window(W.QMainWindow):
         self.tabs.setTabText(len(TABLES),self.t("Kraje i VAT|Країни й ПДВ"))
         self.tabs.setTabText(len(TABLES)+1,self.t("Strony i płatność|Сторони й оплата"))
         self.summary()
+        if self.session:
+            self._update_foreign_button()
         for j,i in enumerate(getattr(self,"visible",[])):
             self.queue.item(j).setText(self.caption(i))
         if self.index is not None:
@@ -374,7 +379,30 @@ class Window(W.QMainWindow):
         self.index = None
         self.pending.clear()
         self.session = None
+        self.show_foreign = False
+        self.foreign_button.hide()
         self.stats_button.hide()
+        self.refresh()
+
+    def _is_foreign(self, i):
+        r = self.session.rows[i]
+        if "foreign_firm" in r.get("source", ()):
+            return True
+        if self.session.scope.get("selected") and self.session.matches.get(i) == "foreign_firm":
+            return True
+        return storage.foreign(r["fields"], self.session.owner)
+
+    def _update_foreign_button(self):
+        foreign_count = sum(1 for i in range(len(self.session.rows)) if self._is_foreign(i))
+        if foreign_count:
+            key = "Ukryj inne firmy|Сховати інші фірми" if self.show_foreign else "Pokaż inne firmy|Показати інші фірми"
+            self.foreign_button.setText(f"{self.t(key)} ({foreign_count})")
+            self.foreign_button.show()
+        else:
+            self.foreign_button.hide()
+
+    def toggle_foreign(self):
+        self.show_foreign = not self.show_foreign
         self.refresh()
 
     def refresh(self):
@@ -382,7 +410,10 @@ class Window(W.QMainWindow):
         self.select(-1)
         self.visible = []
         if self.session:
+            self._update_foreign_button()
             for i,r in enumerate(self.session.rows):
+                if not self.show_foreign and self._is_foreign(i):
+                    continue
                 if self.kind_filter.currentIndex() and self.kind_filter.currentData()!=r["fields"].get("kind","other"):
                     continue
                 if self.route_filter.currentIndex() and self.route_filter.currentData()!=r["direction"]:
@@ -391,6 +422,8 @@ class Window(W.QMainWindow):
                     self.visible.append(i)
                     self.queue.addItem(self.caption(i))
             self.queue.setCurrentRow(0)
+        else:
+            self.foreign_button.hide()
         self.summary()
 
     def caption(self,i):
@@ -561,11 +594,15 @@ class Window(W.QMainWindow):
     def save(self,action="edit"):
         if self.index is None:
             return
-        if "foreign_firm" in self.session.rows[self.index]["source"]:
-            return self.warn("foreign_firm")
+        if "foreign_firm" in self.session.rows[self.index]["source"] or storage.foreign(self.values(),self.session.owner):
+            f = self.values()
+            firm_label = f"{self.cloud[1]['name']} ({self.session.owner})" if self.cloud else self.session.owner
+            msg = (f"{self.t('foreign_firm')}\n"
+                   f"{self.t('Wybrana firma|Вибрана фірма')}: {firm_label}\n"
+                   f"{self.t('seller')}: {f.get('seller') or '—'}\n"
+                   f"{self.t('buyer')}: {f.get('buyer') or '—'}")
+            return W.QMessageBox.warning(self,"InvoiceImport",msg)
         from .quick import identity
-        if storage.foreign(self.values(),self.session.owner):
-            return self.warn("foreign_firm")
         if self.values().get("ksef"):
             import re
             if not re.fullmatch(r"[A-Z0-9]{10}-[0-9]{8}-[A-Z0-9]{12}-[A-Z0-9]{2}",self.values()["ksef"].upper()):
@@ -593,7 +630,9 @@ class Window(W.QMainWindow):
             if selected and self.session.rows[current]["fields"].get("issue","")[:4]!=self.session.year:
                 self.banner.setText(self.t("Tylko lokalnie. Sprawdź datę i rok firmy.|Лише локально. Перевірте дату та рік фірми."))
             elif selected and (not self.session.rows[current]["checked"] or action!="edit"):
-                self.banner.setText(self.t("Zapisano lokalnie. Potwierdź zgodność z PDF, aby zapisać w bazie.|Збережено локально. Для запису в базу підтвердьте перевірку PDF."))
+                from .sync import local_reason
+                reason = self.t(local_reason(self.session, self.cloud[1], current)) if self.cloud else self.t("not_checked")
+                self.banner.setText(f"{self.t('local_only')}: {reason}")
             elif self.cloud and self.session.rows[current]["fields"].get("kind")!="proforma":
                 self.auto_sync(current)
         except (ValueError,OSError,TypeError):
@@ -728,7 +767,7 @@ class Window(W.QMainWindow):
         return {r["digest"]:r["sync"]["revision"] for r in self.session.rows if r.get("sync")} if self.session else {}
 
     def auto_sync(self,only=None,discard=False):
-        from .sync import synchronize
+        from .sync import synchronize, local_reason
         client,company = self.cloud
         current = self.index
         def done(counts):
@@ -741,8 +780,14 @@ class Window(W.QMainWindow):
             if current in self.visible:
                 self.queue.setCurrentRow(self.visible.index(current))
             labels = ("Zapisano|Записано","Pobrano|Отримано","Konflikty|Конфлікти","Lokalnie|Локально")
-            self.banner.setText(company["name"]+"     ·     "+"     ·     ".join(
-                f"{self.t(label)}   {value}" for label,value in zip(labels,counts.values())))
+            text = company["name"]+"     ·     "+"     ·     ".join(
+                f"{self.t(label)}   {value}" for label,value in zip(labels,counts.values()))
+            if counts["local"]:
+                targets = [only] if only is not None else range(len(self.session.rows))
+                reasons = sorted({self.t(local_reason(self.session, company, i)) for i in targets})
+                if reasons:
+                    text += "     ·     " + ", ".join(reasons)
+            self.banner.setText(text)
             if counts["conflict"]:
                 self.warn("Duplikat lub nowsza wersja. Porównaj kolejkę i pobierz dane.|Дубль або новіша версія. Звірте чергу й завантажте дані.")
         self.run(lambda:synchronize(self.session,client,company,only=only,discard=discard),done)
@@ -832,20 +877,61 @@ class Window(W.QMainWindow):
         def loaded(session):
             self.clear()
             self.session = session
+            self.show_foreign = False
             self.folder = str(session.work.parent/"Oryginały")
             self.filter.setCurrentIndex(1)
             self.kind_filter.setCurrentIndex(0)
             self.route_filter.setCurrentIndex(0)
             self.refresh()
-            self.banner.setText(self.t("Porównano z Supabase. Historia FK tylko w zakresie CSV. Potwierdź dane przed zapisem.|Звірено із Supabase. Історія FK лише в межах CSV. Перед записом підтвердьте дані."))
-            if self.other_company(session):
-                return
-            indices = [i for i,state in session.matches.items() if state in ("draft","review")
+            foreign_count = sum(1 for i in range(len(session.rows)) if self._is_foreign(i))
+            note = self.t("Porównano z Supabase. Historia FK tylko w zakresie CSV.|Звірено із Supabase. Історія FK лише в межах CSV.")
+            if foreign_count:
+                note += f"   ·   {self.t('skipped_foreign')}: {foreign_count}"
+            self.banner.setText(note)
+            indices = [i for i,state in session.matches.items() if state in ("draft","review","local_match")
                        and not session.rows[i]["checked"] and not session.rows[i]["decision"]
                        and not session.rows[i]["fields"].get("items")
                        and session.rows[i]["fields"].get("kind")!="statement"
                        and not set(session.rows[i]["source"]).intersection(("multiple_documents","pagination","conflict_number"))]
+            pending_push = [
+                i for i, r in enumerate(session.rows)
+                if r.get("checked") and not r.get("decision") and r["fields"].get("items")
+                and session.matches.get(i) not in ("registered", "file_created", "symfonia_match", "foreign_firm", "proforma", "outside_year")
+                and not (r.get("sync") or {}).get("revision")
+            ]
+            if pending_push:
+                def push_ready():
+                    from .sync import synchronize
+                    saved = conflict = local = 0
+                    for idx in pending_push:
+                        res = synchronize(session, client, company, only=idx)
+                        saved += res["saved"]
+                        conflict += res["conflict"]
+                        local += res["local"]
+                    session.matches = quick.match_rows(session, session.register)
+                    return dict(saved=saved, conflict=conflict, local=local)
+                def pushed(res):
+                    self.index = None
+                    self.refresh()
+                    parts = [f"{self.t('auto_saved')}: {res['saved']}"]
+                    if res["conflict"]:
+                        parts.append(f"{self.t('Konflikty|Конфлікти')}: {res['conflict']}")
+                    if res["local"]:
+                        parts.append(f"{self.t('local_only')}: {res['local']}")
+                    if foreign_count:
+                        parts.append(f"{self.t('skipped_foreign')}: {foreign_count}")
+                    self.banner.setText("   ·   ".join(parts))
+                self.run(push_ready, pushed)
+                return
             if not indices:
+                reg = sum(1 for st in session.matches.values() if st in ("registered","file_created"))
+                dups = sum(1 for st in session.matches.values() if st in ("symfonia_match","duplicate_candidate"))
+                if reg or dups:
+                    extra = []
+                    if reg: extra.append(f"{self.t('registered')}: {reg}")
+                    if dups: extra.append(f"{self.t('duplicate_candidate')}: {dups}")
+                    if foreign_count: extra.append(f"{self.t('skipped_foreign')}: {foreign_count}")
+                    self.banner.setText("   ·   ".join(extra))
                 return
             cfg=client.profile
             if not cfg["ai"] or not cfg["configured"]:
@@ -858,12 +944,23 @@ class Window(W.QMainWindow):
                 return
             def done(result):
                 self.index = None
-                self.refresh()
                 count,status = result
-                self.banner.setText(f"{self.balance()}   {count}/{len(indices)}   ·   {self.gemini_status(status)}   ·   "+self.t(
-                    "Porównaj z PDF przed zapisem.|Звірте дані з PDF перед збереженням."))
-                self.other_company(session)
-            self.run(lambda:quick.recognize(session,indices,self.progress.emit),done)
+                stats = getattr(session, "last_run", {})
+                total_foreign = sum(1 for i in range(len(session.rows)) if self._is_foreign(i))
+                if stats.get("anomalies") or stats.get("conflict"):
+                    self.filter.setCurrentIndex(0)
+                self.refresh()
+                parts = [
+                    f"{self.t('auto_saved')}: {stats.get('saved', 0)}",
+                    f"{self.t('anomalies')}: {stats.get('anomalies', 0)}",
+                ]
+                if total_foreign:
+                    parts.append(f"{self.t('skipped_foreign')}: {total_foreign}")
+                if stats.get("conflict"):
+                    parts.append(f"{self.t('Konflikty|Конфлікти')}: {stats['conflict']}")
+                parts.extend([f"{count}/{len(indices)}", self.gemini_status(status), self.balance()])
+                self.banner.setText("   ·   ".join(parts))
+            self.run(lambda:quick.recognize(session,indices,self.progress.emit,auto_sync=True),done)
         self.run(lambda:quick.prepare(paths,client,company,actor,starts=starts,history=self.history_keys,
             root=self.root,resume=resume,internal=internal,progress=self.progress.emit),loaded)
 
@@ -899,8 +996,8 @@ class Window(W.QMainWindow):
         return self.balance()+"\n"+self.t("Wysłać PDF do płatnego Gemini? Maks. ponowień|Надіслати PDF платному Gemini? Максимум повторів")+f" · {self.cloud[0].profile['retries']}"
 
     def recognize(self):
-        if not self.check.isChecked():
-            return self.warn("pagination")
+        if self.index is None:
+            return
         r = self.session.rows[self.index]
         if self.session.matches[self.index]=="foreign_firm" or storage.foreign(self.values(),self.session.owner):
             return self.warn("foreign_firm")
@@ -915,7 +1012,13 @@ class Window(W.QMainWindow):
         def done(result):
             if not result.get("fields"):
                 return self.warn(self.gemini_status(result["status"])+"\n"+self.balance())
-            self.session.update(i,quick.merge(r,result),"recognize")
+            merged = quick.merge(r,result)
+            preview = quick._preview_matches(self.session, i, merged)
+            accepted, anomalies = quick.can_auto_accept(
+                self.session, i, merged, issue_check=result.get("issueCheck"), matches=preview
+            )
+            firm_id = self.cloud[1]["id"] if accepted else None
+            self.session.update(i, merged, "recognize", checked=accepted, firm=firm_id)
             self.session.matches=quick.match_rows(self.session,self.session.register)
             storage.organize(self.session,i)
             self.index=None
@@ -923,8 +1026,11 @@ class Window(W.QMainWindow):
             self.refresh()
             if i in self.visible:
                 self.queue.setCurrentRow(self.visible.index(i))
-            self.other_company(self.session)
-            self.banner.setText(self.balance())
+            if accepted:
+                self.auto_sync(i)
+            else:
+                details = ", ".join(self.t(k) for k in anomalies) if anomalies else self.t("not_checked")
+                self.banner.setText(f"{self.t('anomalies')}: {details}   ·   {self.balance()}")
         i = self.index
         def request():
             result=self.session.recognize(i)

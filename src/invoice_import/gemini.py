@@ -104,6 +104,8 @@ def parse_details(text, *, legacy=True):
             for k in ("net","vat","gross","quantity","unitPrice"):
                 if k in row:
                     row[k] = normalize_number(row[k])
+            if "rate" in row and isinstance(row["rate"], str):
+                row["rate"] = row["rate"].strip().removesuffix("%").strip()
             if key == "items":
                 require(row["description"].strip(), "description")
                 if extended:

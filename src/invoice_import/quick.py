@@ -1,8 +1,10 @@
 """Check explicitly selected PDFs against the active company's shared register."""
 import csv
+from datetime import date
 from pathlib import Path
+import re
 from tempfile import mkdtemp
-from . import intake,storage
+from . import gemini, intake, storage
 from .domain import nip, require
 from .review import Review
 
@@ -130,27 +132,142 @@ def record(session,i,action):
     client.events(company,[metric(session,i,action)])
 
 
-def recognize(session,indices,progress=None):
+def _preview_matches(session, i, fields):
+    previous = session.rows[i]["fields"]
+    session.rows[i]["fields"] = fields
+    try:
+        return match_rows(session, session.register)
+    finally:
+        session.rows[i]["fields"] = previous
+
+
+def can_auto_accept(session, i, fields, *, issue_check=None, matches=None):
+    """Quiet checks: accept automatically only when OCR, Gemini, math, NIP, firm and duplicates all pass."""
+    row = session.rows[i]
+    if not row.get("output") or not row.get("digest"):
+        return False, ["no_pdf"]
+    if fields.get("kind") not in ("invoice", "advance"):
+        return False, ["unsupported_kind"]
+    if "foreign_firm" in row.get("source", ()) or storage.foreign(fields, session.owner):
+        return False, ["foreign_firm"]
+    reasons = []
+    if issue_check is not None and not issue_check.get("confirmed"):
+        reasons.append("issue")
+    if fields.get("ocrReview"):
+        reasons.extend(fields["ocrReview"])
+    if not (fields.get("number") or "").strip():
+        reasons.append("missing_number")
+    issued = (fields.get("issue") or "").strip()
+    if not issued:
+        reasons.append("missing_date")
+    elif issued[:4] != session.year:
+        reasons.append("outside_year")
+    else:
+        try:
+            require(date.fromisoformat(issued).isoformat() == issued)
+        except ValueError:
+            reasons.append("invalid_date")
+    ksef = (fields.get("ksef") or "").strip().upper()
+    if ksef and not re.fullmatch(r"[A-Z0-9]{10}-[0-9]{8}-[A-Z0-9]{12}-[A-Z0-9]{2}", ksef):
+        reasons.append("ksef")
+    try:
+        seller = nip(fields.get("seller"))
+    except ValueError:
+        seller = ""
+        reasons.append("invalid_seller")
+    buyer_raw = (fields.get("buyer") or "").strip()
+    buyer = ""
+    person_buyer = False
+    if buyer_raw:
+        try:
+            buyer = nip(buyer_raw)
+        except ValueError:
+            reasons.append("invalid_buyer")
+    elif seller == session.owner and (fields.get("buyerName") or "").strip():
+        person_buyer = True
+    if seller and session.owner not in (seller, buyer):
+        reasons.append("foreign_firm" if buyer else "party")
+    elif seller and buyer and seller == buyer:
+        reasons.append("party")
+    elif not buyer and not person_buyer:
+        reasons.append("party")
+    direction = "sale" if seller == session.owner else "purchase" if buyer == session.owner else None
+    from .validate import reconcile
+    try:
+        reconcile(fields)
+    except (ValueError, TypeError, KeyError):
+        reasons.append("amounts")
+    if direction:
+        from . import trade
+        doc = dict(fields, dates={"issue": issued}, tradeRead=any(k in fields for k in gemini.TRADE))
+        for role in ("seller", "buyer"):
+            doc[role] = dict(
+                role=role,
+                nip=fields.get(role),
+                country=(fields.get(role + "Country") or "").upper(),
+                vatId=fields.get(role + "VatId") or "",
+            )
+            if role == "buyer" and person_buyer:
+                doc[role]["personName"] = fields.get("buyerName", "")
+        flags = trade.signals(doc, direction)
+        if flags:
+            reasons.extend(flags)
+    current_matches = session.matches if matches is None else matches
+    match = current_matches.get(i)
+    if match in ("duplicate_candidate", "symfonia_match", "registered", "file_created", "foreign_firm", "proforma", "outside_year"):
+        reasons.append(match)
+    reasons = list(dict.fromkeys(reasons))
+    return not reasons, reasons
+
+
+def recognize(session, indices, progress=None, *, auto_sync=False):
     done = 0
+    stats = dict(saved=0, anomalies=0, foreign=0, conflict=0)
     for i in indices:
         row = session.rows[i]
-        if session.matches[i] not in ("draft","review") or row["checked"] or row["decision"]:
+        if session.matches[i] not in ("draft", "review", "local_match") or row["checked"] or row["decision"]:
             continue
         if progress:
             progress(f"Gemini + OCR   {done+1}/{len(indices)}    "+row["name"])
         try:
             result = session.recognize(i)
-        except (ValueError,RuntimeError,OSError) as exc:
-            return done,str(exc) if isinstance(exc,ValueError) else "no_pdf"
-        if not result.get("fields") or (result["status"]!="ok" and not result.get("issueCheck")):
-            return done,result["status"]
-        fields = merge(row,result)
-        session.update(i,fields,"recognize",checked=False)
-        session.matches = match_rows(session,session.register)
-        storage.organize(session,i)
-        record(session,i,"recognized")
+        except (ValueError, RuntimeError, OSError) as exc:
+            session.last_run = stats
+            return done, str(exc) if isinstance(exc, ValueError) else "no_pdf"
+        if not result.get("fields") or (result["status"] != "ok" and not result.get("issueCheck")):
+            session.last_run = stats
+            return done, result["status"]
+        fields = merge(row, result)
+        accepted = False
+        anomalies = []
+        if auto_sync:
+            preview = _preview_matches(session, i, fields)
+            accepted, anomalies = can_auto_accept(
+                session, i, fields, issue_check=result.get("issueCheck"), matches=preview
+            )
+        firm_id = session.remote[1]["id"] if accepted and hasattr(session, "remote") else None
+        session.update(i, fields, "recognize", checked=accepted, firm=firm_id)
+        session.matches = match_rows(session, session.register)
+        storage.organize(session, i)
+        record(session, i, "recognized")
+        if auto_sync:
+            if accepted and hasattr(session, "remote"):
+                from .sync import synchronize
+                counts = synchronize(session, *session.remote, only=i)
+                session.matches = match_rows(session, session.register)
+                if counts["saved"]:
+                    stats["saved"] += 1
+                elif counts["conflict"]:
+                    stats["conflict"] += 1
+                else:
+                    stats["anomalies"] += 1
+            elif "foreign_firm" in anomalies:
+                stats["foreign"] += 1
+            else:
+                stats["anomalies"] += 1
         done += 1
-    return done,"ok"
+    session.last_run = stats
+    return done, "ok"
 
 
 def merge(row,result):
@@ -165,6 +282,10 @@ def merge(row,result):
         if f.get("ksef") and prior["ksef"]!=f["ksef"].upper():
             f.setdefault("ocrReview",[]).append("ksef")
         f["ksef"]=prior["ksef"]
+    for key in ("items", "vatGroups"):
+        for item in f.get(key) or []:
+            if isinstance(item.get("rate"), str):
+                item["rate"] = item["rate"].strip().removesuffix("%").strip()
     from .validate import reconcile
     try:
         reconcile(f)

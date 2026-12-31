@@ -15,6 +15,9 @@ const hash = async (data: Uint8Array<ArrayBuffer>) =>
 
 export async function handler(req: Request) {
   try {
+    if (req.method === "OPTIONS") {
+      return new Response(null, { status: 204 });
+    }
     const auth = req.headers.get("authorization");
     if (req.method !== "POST" || !auth?.startsWith("Bearer ")) {
       return fail("login", 401);

@@ -1,11 +1,35 @@
 """Optimistic folder synchronization. Only explicit cloud edits may be retried."""
 from datetime import datetime, timezone
 
+from . import storage
 from .cloud import Client
 from .domain import require
 from .quick import identity
 
 KEYS = ("fields","decision","reason","checked")
+
+
+def local_reason(session, firm, i):
+    row = session.rows[i]
+    f = row["fields"]
+    if "foreign_firm" in row.get("source", ()) or storage.foreign(f, firm["nip"]):
+        return "foreign_firm"
+    if not row.get("digest") or not row.get("output"):
+        return "no_pdf"
+    if f.get("kind") == "proforma":
+        return "proforma"
+    if identity(f) in getattr(session, "history_keys", ()):
+        return "symfonia_match"
+    if f.get("issue") and f["issue"][:4] != str(firm["year"]):
+        return "outside_year"
+    if not row.get("checked"):
+        return "not_checked"
+    try:
+        Client.payload(firm, row)
+    except (ValueError, TypeError) as exc:
+        code = str(exc)
+        return code if code in ("company", "ksef", "local_only") else "fields"
+    return "local_only"
 
 
 def synchronize(session,client,firm,*,only=None,discard=False):

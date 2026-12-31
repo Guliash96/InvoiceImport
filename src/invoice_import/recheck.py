@@ -63,7 +63,11 @@ def check_issue(data, result):
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
         ambiguous=True
     review=[]
+    person_buyer = (not (result["fields"].get("buyer") or "").strip()
+                    and bool((result["fields"].get("buyerName") or "").strip()))
     for field,hits in evidence.items():
+        if field == "issue" or not hits:
+            continue
         try:
             expected = normalized(field,result["fields"].get(field,""))
             if {normalized(field,h["value"]) for h in hits}=={expected}:
@@ -71,14 +75,16 @@ def check_issue(data, result):
         except ValueError:
             pass
         review.append(field)
-    result["fields"]["ocrEvidence"]=evidence
-    result["fields"]["ocrReview"]=review
     model = result["fields"]["issue"]
     try:
         value = intake.issue_iso(model)
     except ValueError:
         value = ""
     confirmed = bool(value and not ambiguous and dates == {value})
+    if not confirmed:
+        review.append("issue")
+    result["fields"]["ocrEvidence"]=evidence
+    result["fields"]["ocrReview"]=review
     result["issueCheck"] = dict(model=model, local=sorted(dates), confirmed=confirmed)
     result["fields"]["issue"] = value
     if not confirmed or review:
