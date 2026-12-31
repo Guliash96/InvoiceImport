@@ -84,6 +84,7 @@ class Window(W.QMainWindow):
         top.addWidget(self.account)
         self.sign_out=self.button(top,"Wyloguj|Вийти",self.logout)
         top = self.line(layout)
+        self.export_batch=self.button(top,"Eksport TXT|Експорт TXT",self.export_recognized,True)
         self.report_button = self.button(top, "Raport|Звіт", self.report)
         self.files_button = self.button(top, "Pliki do importu|Файли для імпорту", self.delivery)
         self.stats_button = self.button(top, "Statystyki|Статистика", self.statistics)
@@ -138,6 +139,7 @@ class Window(W.QMainWindow):
             return box
         queue = pane()
         self.filter = self.combo(["review", "Wszystkie statusy|Усі статуси", "draft", "defer", "duplicate", "exclude", "proforma"])
+        self.filter.addItem(self.t("anomalies"),"anomalies")
         queue.addWidget(self.filter)
         self.route_filter = self.combo(["Zakup i sprzedaż|Закупівлі й продажі","purchase","sale"])
         self.kind_filter = self.combo(["Wszystkie typy|Усі типи документів","invoice","advance","correction","proforma","statement","other"])
@@ -159,7 +161,7 @@ class Window(W.QMainWindow):
         self.button(nav, "›", lambda: self.draw(1))
         nav.addStretch()
         self.button(nav, "−", lambda: self.draw(scale=0.8))
-        self.button(nav, "Dopasuj|Вписати", lambda: self.draw(scale=1/self.zoom))
+        self.button(nav, "Dopasuj do szerokości|За шириною", lambda: self.draw(scale=1/self.zoom))
         self.button(nav, "+", lambda: self.draw(scale=1.25))
         self.button(nav, "Podziel PDF|Розділити PDF", self.resplit)
         self.scroll = W.QScrollArea()
@@ -334,6 +336,9 @@ class Window(W.QMainWindow):
         self.sign_out.setVisible(bool(self.cloud))
         self.firm_button.setVisible(bool(self.cloud or self.session))
         self.folder_button.hide()
+        ready=len(getattr(self.session,"ready",{}))
+        self.export_batch.setVisible(bool(ready and self.cloud and self.cloud[0].profile.get("export")))
+        self.export_batch.setText(self.t("Eksport TXT|Експорт TXT")+f" ({ready})")
         self.report_button.setVisible(bool(self.session))
         self.files_button.hide()
         self.panes.setVisible(bool(self.session))
@@ -418,7 +423,12 @@ class Window(W.QMainWindow):
                     continue
                 if self.route_filter.currentIndex() and self.route_filter.currentData()!=r["direction"]:
                     continue
-                if self.filter.currentIndex()==1 or self.filter.currentData()==r["status"]:
+                if self.filter.currentData()=="anomalies":
+                    if i in getattr(self.session,"ready",{}) or self.session.matches.get(i)=="file_created":
+                        continue
+                    if self.session.matches.get(i)=="registered" and i not in getattr(self.session,"booking_errors",{}):
+                        continue
+                if self.filter.currentIndex()==1 or self.filter.currentData() in (r["status"],"anomalies"):
                     self.visible.append(i)
                     self.queue.addItem(self.caption(i))
             self.queue.setCurrentRow(0)
@@ -468,6 +478,12 @@ class Window(W.QMainWindow):
             entries.insert(0,self.t(state))
             if state in ("registered","file_created","duplicate_candidate","symfonia_match","foreign_firm"):
                 self.recognize_button.setEnabled(False)
+        if self.index in getattr(self.session,"booking_errors",{}):
+            from .labels import LABELS
+            reason=self.session.booking_errors[self.index]
+            entries=[self.t("Lista faktur → Kontrahent i konta księgowe|Список фактур → Контрагент і рахунки обліку")]
+            if reason in LABELS:
+                entries.append(self.t(reason))
         uncertain = r["fields"].get("ocrReview",[])
         for k,edit in self.edits.items():
             edit.setStyleSheet("background:#ffedc4;color:#754200" if k in uncertain else "")
@@ -667,6 +683,8 @@ class Window(W.QMainWindow):
             if isinstance(result,Exception):
                 if self.cloud and isinstance(result,OSError):
                     self.warn("Sprawdź pliki i połączenie. Zapis lokalny można ponowić w bazie.|Перевірте файли й з’єднання. Локальний запис можна повторити в базі.")
+                elif str(result)=="stale":
+                    self.warn("Sprawdź wersje i duplikaty na liście faktur przed eksportem.|Перед експортом звірте версії та дублі у списку фактур.")
                 elif str(result) in ("busy","managed","missing_key","budget_or_count_limit"):
                     self.warn(str(result))
                 elif str(result).startswith("HTTP "):
@@ -766,7 +784,18 @@ class Window(W.QMainWindow):
     def revisions(self):
         return {r["digest"]:r["sync"]["revision"] for r in self.session.rows if r.get("sync")} if self.session else {}
 
-    def auto_sync(self,only=None,discard=False):
+    def export_recognized(self):
+        self.stash()
+        if self.pending:
+            return self.warn("Zapisz zmiany|Збережіть зміни")
+        if not self.session or not getattr(self.session,"ready",{}):
+            return
+        def done(path):
+            self.refresh()
+            self.banner.setText(self.t("Zapisano TXT|TXT збережено")+" · "+str(path))
+        self.run(lambda:quick.export_ready(self.session,self.root),done)
+
+    def auto_sync(self,only=None,discard=False,approve=False):
         from .sync import synchronize, local_reason
         client,company = self.cloud
         current = self.index
@@ -782,6 +811,9 @@ class Window(W.QMainWindow):
             labels = ("Zapisano|Записано","Pobrano|Отримано","Konflikty|Конфлікти","Lokalnie|Локально")
             text = company["name"]+"     ·     "+"     ·     ".join(
                 f"{self.t(label)}   {value}" for label,value in zip(labels,counts.values()))
+            if approve:
+                self.filter.setCurrentIndex(self.filter.findData("anomalies"))
+                text+=" · "+self.t("Gotowe do TXT|Готові до TXT")+f" {len(getattr(self.session,'ready',{}))}"
             if counts["local"]:
                 targets = [only] if only is not None else range(len(self.session.rows))
                 reasons = sorted({self.t(local_reason(self.session, company, i)) for i in targets})
@@ -790,7 +822,12 @@ class Window(W.QMainWindow):
             self.banner.setText(text)
             if counts["conflict"]:
                 self.warn("Duplikat lub nowsza wersja. Porównaj kolejkę i pobierz dane.|Дубль або новіша версія. Звірте чергу й завантажте дані.")
-        self.run(lambda:synchronize(self.session,client,company,only=only,discard=discard),done)
+        def sync_now():
+            counts=synchronize(self.session,client,company,only=only,discard=discard)
+            if approve and counts["saved"]:
+                quick.approve_saved(self.session,[only])
+            return counts
+        self.run(sync_now,done)
 
     def workspace(self,demo=False):
         from .queue_ui import Queue
@@ -899,7 +936,7 @@ class Window(W.QMainWindow):
                 and session.matches.get(i) not in ("registered", "file_created", "symfonia_match", "foreign_firm", "proforma", "outside_year")
                 and not (r.get("sync") or {}).get("revision")
             ]
-            if pending_push:
+            if pending_push and not indices:
                 def push_ready():
                     from .sync import synchronize, local_reason
                     saved = conflict = local = 0
@@ -959,11 +996,10 @@ class Window(W.QMainWindow):
                 count,status = result
                 stats = getattr(session, "last_run", {})
                 total_foreign = sum(1 for i in range(len(session.rows)) if self._is_foreign(i))
-                if stats.get("anomalies") or stats.get("conflict"):
-                    self.filter.setCurrentIndex(0)
+                self.filter.setCurrentIndex(self.filter.findData("anomalies"))
                 self.refresh()
                 parts = [
-                    f"{self.t('auto_saved')}: {stats.get('saved', 0)}",
+                    self.t("Gotowe do TXT|Готові до TXT")+f": {len(getattr(session,'ready',{}))}",
                     f"{self.t('anomalies')}: {stats.get('anomalies', 0)}",
                 ]
                 if total_foreign:
@@ -1039,7 +1075,7 @@ class Window(W.QMainWindow):
             if i in self.visible:
                 self.queue.setCurrentRow(self.visible.index(i))
             if accepted:
-                self.auto_sync(i)
+                self.auto_sync(i,approve=True)
             else:
                 details = ", ".join(self.t(k) for k in anomalies) if anomalies else self.t("not_checked")
                 self.banner.setText(f"{self.t('anomalies')}: {details}   ·   {self.balance()}")

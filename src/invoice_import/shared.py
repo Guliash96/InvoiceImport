@@ -67,8 +67,55 @@ def usable(accounts):
     return {a["code"]: a for a in accounts if a["code"] not in parents and a.get("postingAllowed") is not False}
 
 
+def received_on(issue):
+    from calendar import monthrange
+    issued=date.fromisoformat(issue)
+    return issued.replace(day=monthrange(issued.year,issued.month)[1]).isoformat()
+
+
+def automatic_choice(firm,snapshot,row):
+    """Use the same posting and TXT preflight as the manual booking screen."""
+    f=row["fields"]["fields"]
+    route,tax=direction(firm,f)
+    sale=route=="sale"
+    prefix="buyer" if sale else "seller"
+    card={k:(f.get(prefix+k[0].upper()+k[1:]) or "").strip() for k in ADDRESS}
+    require(card["name"],"incomplete_card")
+    require(f.get("payment")=="transfer","payment")
+    require(f.get("operation"),"missing_operation")
+    matches=[c for c in snapshot["cards"] if (tax_of(c)==tax if tax else
+             fk_cards._name(c["name"])==fk_cards._name(card["name"]))]
+    require(len(matches)<=1,"directory_duplicate")
+    choice=dict(confirmed=True,party=None,card=card,operation=f["operation"],due=f.get("due"),
+                payment="transfer",vatAccount="221-1" if sale else "221-2")
+    if not sale:
+        choice["received"]=received_on(f["issue"])
+    if matches:
+        entry=matches[0]
+        require(tax_of(entry)==tax,"card_conflict")
+        prior=address(entry)
+        for k,value in prior.items():
+            if not tax and value:
+                require(card[k],"incomplete_card")
+            if card[k] and value and fk_cards._name(card[k])==fk_cards._name(value):
+                card[k]=value
+            elif not card[k]:
+                card[k]=value
+        if re.fullmatch(r"[0-9]{5}",card["postalCode"]):
+            card["postalCode"]=card["postalCode"][:2]+"-"+card["postalCode"][2:]
+        choice["party"]=entry["id"]
+        assigned=[r for r in snapshot["ids"] if r["contractor_id"]==entry["id"]]
+        require(len(assigned)==1,"ambiguous_id")
+        choice["txtId"]=str(assigned[0]["txt_id"])
+    if not sale and not f.get("split"):
+        codes={suggest(snapshot["accounts"],route,dict(f,items=[item]))[0]["account"] for item in f["items"]}
+        require(len(codes)==1,"ambiguous_account")
+    choice["split"]=suggest(snapshot["accounts"],route,f)
+    return approval(firm,snapshot["accounts"],snapshot["cards"],row,choice)
+
+
 def suggest(accounts, route, f):
-    """Only propose a unique leaf. An explicit confirmation is always required."""
+    """Suggest a leaf for manual review or strict automatic preflight."""
     if f.get("split"):
         return deepcopy(f["split"])
     if route == "sale":

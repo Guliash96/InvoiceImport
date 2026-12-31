@@ -1,5 +1,11 @@
 # Фірми в Supabase
 
+## Оновлення 1.1.1
+
+[GitHub master](https://github.com/Guliash96/InvoiceImport/commit/8f14ae92b8556b03c67b2ef683dc4b1d439c5176) · 63d722c і 8f14ae9. На Supabase розгорнуто invoice-ai v4. OPTIONS повертає 204. JWT для викликів залишено, перевірка AQ. збережена. Код обробника звірено із сервером. Зміни схеми не потрібні.
+
+Після розпізнавання quick.can_auto_accept перевіряє фірму, рік, NIP або дані фізособи, KSeF, OCR, арифметику й торгові обмеження. У хмарних комітах це давало перевірену чернетку. Починаючи з 1.1.1 quick.approve_saved зіставляє запис з актуальним вмістом і ревізією. shared.automatic_choice → shared.approval → approve_invoice. Для прямого експорту quick.export_ready повторно читає фактури й перевіряє очікувані пари ID та ревізія перед issue_batch. Доступи Gemini, затвердження та експорту незалежні.
+
 ## Робоча схема 1.1
 
 Після production_workflow застосовано [invoice_workspace](../supabase/migrations/20261231100012_invoice_workspace.sql) і [shared_edit_metrics](../supabase/migrations/20261231101343_shared_edit_metrics.sql). Повторно не виконувати. [Edge Function invoice-ai v2](../supabase/functions/invoice-ai/handler.ts) приймає JWT, перевіряє Auth, передає в закритий для клієнтів ai_service тільки перевірений UID. Ключ у Vault, запис і перевірка моделі тільки адміністратором. У клієнті немає service_role або API-ключа Gemini. Перевірка метаданих не гарантує платну квоту.

@@ -1,5 +1,7 @@
 # Межі V1 і залежності F2
 
+InvoiceImport 1.1.1 · quick.recognize → sync.synchronize → quick.approve_saved → shared.automatic_choice → approve_invoice. Ревізії готових документів у сеансі. quick.export_ready → повторне читання черги й CSV → shared.export → issue_batch.
+
 [InvoiceImport 1.1](docs/CLOUD.md) · Companies → Auth → Queue → management. Права з private.permissions і призначень фірм у RLS та RPC. Review → invoice-ai → Vault і серверний журнал витрат → Gemini. OCR, робочі PDF, DPAPI та TXT локальні. XlsxWriter для Excel.
 
 [InvoiceImport](docs/REVIEW.md) · intake групує сторінки, проформи лишаються локально. Queue, Edit та Booking використовують pdf_ui для перевірки хешу й перегляду. Спільна тема PySide6 у theme.py використовує два локальні SVG.

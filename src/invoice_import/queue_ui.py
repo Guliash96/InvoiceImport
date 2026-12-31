@@ -124,7 +124,7 @@ class Queue(W.QDialog):
         bar.addWidget(logo)
         bar.addWidget(named("InvoiceImport","brand"))
         bar.addSpacing(14)
-        bar.addWidget(named("DEMO" if demo else "1.1","badge"))
+        bar.addWidget(named("DEMO" if demo else "1.1.1","badge"))
         bar.addStretch()
         bar.addWidget(named(firm["name"].removesuffix("  /  DEMO"),"firm"))
         bar.addSpacing(12)

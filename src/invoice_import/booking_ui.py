@@ -246,6 +246,11 @@ class Booking(W.QDialog):
         keys = ["operation","due"]+([] if self.sale else ["received"])
         default = f["issue"] if parent.demo else ""
         self.dates = grid_fields(left,[(k,t("due_optional" if k=="due" else "missing_"+k),a.get(k,f.get(k,default))) for k in keys])
+        if not self.sale and not self.dates["received"].text():
+            try:
+                self.dates["received"].setText(shared.received_on(f["issue"]))
+            except (ValueError,TypeError):
+                pass
         for key, edit in self.dates.items():
             edit.setPlaceholderText("YYYY-MM-DD" if key!="due" else t("YYYY-MM-DD (jak data operacji)|YYYY-MM-DD (як дата операції)"))
         left.addStretch()

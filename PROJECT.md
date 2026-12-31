@@ -1,6 +1,6 @@
-# InvoiceImport V1.1
+# InvoiceImport V1.1.1
 
-[InvoiceImport 1.1](docs/REVIEW.md) · [Setup.exe](dist/InvoiceImport-Setup.exe) · спільна черга й TXT, [адміністрування та аналітика](src/invoice_import/management.py), [Gemini й права](docs/CLOUD.md), [збірка](Build.ps1).
+[InvoiceImport 1.1.1](docs/REVIEW.md) · [Setup.exe](dist/InvoiceImport-Setup.exe) · [Облік і Gemini](docs/CLOUD.md), [автопроводки](src/invoice_import/shared.py), [збірка](Build.ps1).
 
 [Доступи й БД](docs/CLOUD.md) · [Перевірка інсталятора](packaging/Verify.ps1)
 

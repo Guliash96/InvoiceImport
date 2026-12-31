@@ -151,7 +151,9 @@ def can_auto_accept(session, i, fields, *, issue_check=None, matches=None):
     if "foreign_firm" in row.get("source", ()) or storage.foreign(fields, session.owner):
         return False, ["foreign_firm"]
     reasons = []
-    if issue_check is not None and not issue_check.get("confirmed"):
+    if set(row.get("source",())) & {"multiple_documents","pagination","conflict_number","crop"}:
+        reasons.append("pagination")
+    if not issue_check or not issue_check.get("confirmed"):
         reasons.append("issue")
     if fields.get("ocrReview"):
         reasons.extend(fields["ocrReview"])
@@ -220,7 +222,75 @@ def can_auto_accept(session, i, fields, *, issue_check=None, matches=None):
     return not reasons, reasons
 
 
+def approve_saved(session,indices):
+    """Only approve exact revisions newly synced by this recognition pass."""
+    from . import shared
+    from .cloud import Client
+    client,firm=session.remote
+    session.ready=getattr(session,"ready",{})
+    session.booking_errors=getattr(session,"booking_errors",{})
+    if not indices:
+        return
+    if not client.profile.get("approve"):
+        session.booking_errors.update(dict.fromkeys(indices,"role"))
+        return
+    snapshot=client.workspace(firm)
+    remote={r["digest"]:r for r in snapshot["rows"]}
+    rows=session.rows.copy()
+    for i in indices:
+        local=rows[i]
+        try:
+            row=remote.get(local["digest"])
+            sync=local["sync"]
+            require(row and row["revision"]==sync["revision"] and not row["approval"]
+                    and not row["batch_id"] and not row.get("outcome")
+                    and sync["firm"]==firm["id"] and not sync["dirty"]
+                    and row["fields"]==Client.payload(firm,local),"stale")
+            require(identity(local["fields"]) not in session.history_keys,"symfonia_match")
+            choice=shared.automatic_choice(firm,snapshot,row)
+            approved=client.approve(firm,row,choice)
+            require(approved["revision"]==row["revision"]+1,"stale")
+            rows[i]=dict(local,sync=dict(sync,revision=approved["revision"]))
+            session.ready[i]=(row["id"],approved["revision"])
+            session.booking_errors.pop(i,None)
+            session.matches[i]="registered"
+            if not choice["party"]:
+                c=approved["card"]
+                snapshot["cards"].append(dict(id=approved["party"],name=c["name"],nip=c.get("nip"),
+                    address={v:c[k] for k,v in shared.ADDRESS.items() if v},active=True,
+                    test_only=False,fk_position=None))
+                snapshot["ids"].append(dict(contractor_id=approved["party"],txt_id=approved["txtId"]))
+        except (ValueError,TypeError,KeyError,IndexError,ArithmeticError,OSError) as exc:
+            session.booking_errors[i]=str(exc) if isinstance(exc,ValueError) else "request"
+    if rows!=session.rows:
+        session.persist(rows,session.events)
+
+
+def export_ready(session, root):
+    from . import shared
+    client,firm=session.remote
+    snapshot=client.workspace(firm)
+    history=storage.csv_history(root,firm)[0] | session.history_keys
+    expected=set(session.ready.values())
+    rows=[r for r in snapshot["rows"] if (r["id"],r["revision"]) in expected]
+    require(len(rows)==len(expected) and all(shared.state(r)=="ready" and
+            identity(r["fields"]["fields"]) not in history for r in rows),"stale")
+    path=shared.export(client,firm,snapshot,rows,storage.exports(root,firm,rows))
+    for i in session.ready:
+        session.matches[i]="file_created"
+    session.ready.clear()
+    return path
+
+
 def recognize(session, indices, progress=None, *, auto_sync=False):
+    saved=[]
+    def finish(status):
+        if saved:
+            approve_saved(session,saved)
+            stats["ready"]=sum(i in session.ready for i in saved)
+            stats["anomalies"]+=len(saved)-stats["ready"]
+        session.last_run=stats
+        return done,status
     done = 0
     stats = dict(saved=0, anomalies=0, foreign=0, conflict=0)
     for i in indices:
@@ -232,11 +302,13 @@ def recognize(session, indices, progress=None, *, auto_sync=False):
         try:
             result = session.recognize(i)
         except (ValueError, RuntimeError, OSError) as exc:
-            session.last_run = stats
-            return done, str(exc) if isinstance(exc, ValueError) else "no_pdf"
+            return finish(str(exc) if isinstance(exc, ValueError) else "no_pdf")
         if not result.get("fields") or (result["status"] != "ok" and not result.get("issueCheck")):
-            session.last_run = stats
-            return done, result["status"]
+            if result["status"] in ("review","size","too_long","incomplete"):
+                stats["anomalies"]+=1
+                done+=1
+                continue
+            return finish(result["status"])
         fields = merge(row, result)
         accepted = False
         anomalies = []
@@ -257,6 +329,7 @@ def recognize(session, indices, progress=None, *, auto_sync=False):
                 session.matches = match_rows(session, session.register)
                 if counts["saved"]:
                     stats["saved"] += 1
+                    saved.append(i)
                 elif counts["conflict"]:
                     stats["conflict"] += 1
                 else:
@@ -266,12 +339,18 @@ def recognize(session, indices, progress=None, *, auto_sync=False):
             else:
                 stats["anomalies"] += 1
         done += 1
-    session.last_run = stats
-    return done, "ok"
+    return finish("ok")
 
 
 def merge(row,result):
     f = dict(result["fields"])
+    # Gemini sometimes copies the printed Polish date despite the ISO prompt.
+    for key in ("operation", "due"):
+        if f.get(key):
+            try:
+                f[key] = intake.issue_iso(f[key])
+            except ValueError:
+                f.setdefault("ocrReview", []).append(key)
     prior = row["fields"]
     if not f.get("kind"):
         f["kind"]=prior.get("kind","other")

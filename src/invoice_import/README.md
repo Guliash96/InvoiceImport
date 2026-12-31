@@ -1,5 +1,7 @@
 # Ядро P2
 
+[1.1.1](../../docs/REVIEW.md) · [quick](quick.py), [проводки](shared.py), [нові перевірки](../../tests/test_cloud_flow_12.py). Зміни 63d722c та 8f14ae9 охоплюють intake (номери без nr, дати на окремому рядку, продовження коректи), gemini та quick (ставки з %), recheck (контроль наявних свідчень OCR), booking_ui та shared (необов’язковий строк), labels, sync.local_reason, window (приховані чужі, ручний запуск, підсумок, повтор синхронізації локальних перевірених документів), [хмарні тести](../../tests/test_workflow_fixes.py) та OPTIONS.
+
 [Версія 1.1](../../docs/REVIEW.md) · [Windows](preferences.py), [сховище](storage.py), [локалізація](choices.py), [перевірка встановленої програми](check11.py), [адміністрування та аналітика](management.py). Нижче історія.
 
 [Перевірка окремих PDF](quick.py) · prepare, match_rows, recognize.
