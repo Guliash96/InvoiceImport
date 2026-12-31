@@ -901,15 +901,26 @@ class Window(W.QMainWindow):
             ]
             if pending_push:
                 def push_ready():
-                    from .sync import synchronize
+                    from .sync import synchronize, local_reason
                     saved = conflict = local = 0
+                    reasons = set()
                     for idx in pending_push:
+                        r = session.rows[idx]
+                        if (r.get("sync") or {}).get("firm") != company["id"]:
+                            rows = session.rows.copy()
+                            rows[idx] = dict(r, sync=dict(firm=company["id"], revision=0, dirty=True))
+                            session.persist(rows, session.events)
                         res = synchronize(session, client, company, only=idx)
                         saved += res["saved"]
                         conflict += res["conflict"]
                         local += res["local"]
+                        if res["local"]:
+                            reasons.add(local_reason(session, company, idx))
                     session.matches = quick.match_rows(session, session.register)
-                    return dict(saved=saved, conflict=conflict, local=local)
+                    for i, r in enumerate(session.rows):
+                        if (r.get("sync") or {}).get("revision") and not r["sync"]["dirty"]:
+                            session.matches[i] = "registered"
+                    return dict(saved=saved, conflict=conflict, local=local, reasons=sorted(reasons))
                 def pushed(res):
                     self.index = None
                     self.refresh()
@@ -917,7 +928,8 @@ class Window(W.QMainWindow):
                     if res["conflict"]:
                         parts.append(f"{self.t('Konflikty|Конфлікти')}: {res['conflict']}")
                     if res["local"]:
-                        parts.append(f"{self.t('local_only')}: {res['local']}")
+                        rtxt = ", ".join(self.t(k) for k in res["reasons"])
+                        parts.append(f"{self.t('local_only')}: {res['local']}" + (f" ({rtxt})" if rtxt else ""))
                     if foreign_count:
                         parts.append(f"{self.t('skipped_foreign')}: {foreign_count}")
                     self.banner.setText("   ·   ".join(parts))
