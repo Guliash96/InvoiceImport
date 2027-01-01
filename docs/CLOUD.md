@@ -1,5 +1,9 @@
 # Фірми в Supabase
 
+## invoice-ai v5 · 01.01.2027
+
+[Обробник](../supabase/functions/invoice-ai/handler.ts) додає segment з [окремою схемою](../supabase/functions/invoice-ai/segment.json). Права, перевірка JWT, підрахунок сторінок, бюджет, повтори та settle спільні з recognize. БД не змінювалася. [Тест Edge](../tests/edge_114.ts) використовує підміни. Після розгортання звірено всі чотири файли та підтверджено поділ 2+1 через авторизований запит синтетичного PDF до реального Gemini.
+
 ## Оновлення 1.1.1
 
 [GitHub master](https://github.com/Guliash96/InvoiceImport/commit/8f14ae92b8556b03c67b2ef683dc4b1d439c5176) · 63d722c і 8f14ae9. На Supabase розгорнуто invoice-ai v4. OPTIONS повертає 204. JWT для викликів залишено, перевірка AQ. збережена. Код обробника звірено із сервером. Зміни схеми не потрібні.

@@ -1,5 +1,9 @@
 # Межі V1 і залежності F2
 
+01.01.2027 · [InvoiceImport 1.1.4](docs/REVIEW.md) · segment.plan → invoice-ai v5 → перевірка послідовності → intake.scan_folder → quick.recognize → OCR → синхронізація та підготовка. segments.json і alerts.json зберігаються у сеансі. Експорт за кнопкою перевіряє актуальні ревізії.
+
+01.01.2027 · [InvoiceImport 1.1.3](docs/UPDATES.md) · start.py запускає тимчасовий Updater.exe (.NET Framework), який перевіряє підпис і частини пакета, чекає виходу програми й запускає Inno Setup.
+
 InvoiceImport 1.1.1 · quick.recognize → sync.synchronize → quick.approve_saved → shared.automatic_choice → approve_invoice. Ревізії готових документів у сеансі. quick.export_ready → повторне читання черги й CSV → shared.export → issue_batch.
 
 [InvoiceImport 1.1](docs/CLOUD.md) · Companies → Auth → Queue → management. Права з private.permissions і призначень фірм у RLS та RPC. Review → invoice-ai → Vault і серверний журнал витрат → Gemini. OCR, робочі PDF, DPAPI та TXT локальні. XlsxWriter для Excel.

@@ -424,9 +424,7 @@ class Window(W.QMainWindow):
                 if self.route_filter.currentIndex() and self.route_filter.currentData()!=r["direction"]:
                     continue
                 if self.filter.currentData()=="anomalies":
-                    if i in getattr(self.session,"ready",{}) or self.session.matches.get(i)=="file_created":
-                        continue
-                    if self.session.matches.get(i)=="registered" and i not in getattr(self.session,"booking_errors",{}):
+                    if not storage.alert_reason(self.session,i):
                         continue
                 if self.filter.currentIndex()==1 or self.filter.currentData() in (r["status"],"anomalies"):
                     self.visible.append(i)
@@ -683,6 +681,10 @@ class Window(W.QMainWindow):
             if isinstance(result,Exception):
                 if self.cloud and isinstance(result,OSError):
                     self.warn("Sprawdź pliki i połączenie. Zapis lokalny można ponowić w bazie.|Перевірте файли й з’єднання. Локальний запис можна повторити в базі.")
+                elif str(result)=="pagination":
+                    self.warn("Gemini nie potwierdził podziału stron. Sprawdź PDF lub wybierz mniejszy plik.|Gemini не підтвердив межі документів. Перевірте PDF або виберіть менший файл.")
+                elif str(result) in ("role","size","model","limit","uncertain","request"):
+                    self.warn(self.gemini_status(str(result)))
                 elif str(result)=="stale":
                     self.warn("Sprawdź wersje i duplikaty na liście faktur przed eksportem.|Перед експортом звірте версії та дублі у списку фактур.")
                 elif str(result) in ("busy","managed","missing_key","budget_or_count_limit"):
@@ -826,6 +828,7 @@ class Window(W.QMainWindow):
             counts=synchronize(self.session,client,company,only=only,discard=discard)
             if approve and counts["saved"]:
                 quick.approve_saved(self.session,[only])
+            storage.save_alerts(self.session)
             return counts
         self.run(sync_now,done)
 
@@ -906,15 +909,36 @@ class Window(W.QMainWindow):
                     return True
         return False
 
+    def batch_notice(self,session):
+        reasons=[storage.alert_reason(session,i) for i in range(len(session.rows))]
+        duplicate=sum(k in storage.DUPLICATES for k in reasons)
+        foreign=reasons.count("foreign_firm")
+        other=sum(bool(k) for k in reasons)-duplicate-foreign
+        parts=[self.t("Gotowe do TXT|Готові до TXT")+f": {len(getattr(session,'ready',{}))}"]
+        for n,title in [(duplicate,"Duplikaty lub już zapisane|Дублі або вже збережені"),
+                        (foreign,"Inne firmy|Інші фірми"),(other,"Do sprawdzenia|До перевірки")]:
+            if n:
+                parts.append(self.t(title)+f": {n}")
+        if duplicate+foreign+other:
+            parts.append(self.t("Lista faktur → Pominięte PDF|Список фактур → Пропущені PDF"))
+        return "   ·   ".join(parts)
+
     def check_pdfs(self,paths,starts=None,resume=None,internal=False):
         client,company = self.cloud
         actor = self.actor.text()
         if self.session and resume==self.session.work.parent:
             return
+        cfg=client.profile
+        allowed=bool(cfg.get("ai") and cfg.get("configured"))
+        ask_first=not resume or not (resume/"Podział"/"batch.json").exists()
+        if allowed and not cfg.get("automatic") and ask_first:
+            message=self.prompt()+"\n"+self.t("Podział i odczyt PDF|Поділ і розпізнавання PDF")+f" · {len(paths)}"
+            if W.QMessageBox.question(self,"Gemini",message,W.QMessageBox.Yes|W.QMessageBox.No,W.QMessageBox.No)!=W.QMessageBox.Yes:
+                return
         def loaded(session):
             self.clear()
             self.session = session
-            self.show_foreign = False
+            self.show_foreign = True
             self.folder = str(session.work.parent/"Oryginały")
             self.filter.setCurrentIndex(1)
             self.kind_filter.setCurrentIndex(0)
@@ -925,22 +949,22 @@ class Window(W.QMainWindow):
             if foreign_count:
                 note += f"   ·   {self.t('skipped_foreign')}: {foreign_count}"
             self.banner.setText(note)
-            indices = [i for i,state in session.matches.items() if state in ("draft","review","local_match")
+            indices = [i for i,state in session.matches.items() if state in ("draft","review")
                        and not session.rows[i]["checked"] and not session.rows[i]["decision"]
                        and not session.rows[i]["fields"].get("items")
                        and session.rows[i]["fields"].get("kind")!="statement"
-                       and not set(session.rows[i]["source"]).intersection(("multiple_documents","pagination","conflict_number"))]
+                       and not set(session.rows[i]["source"]).intersection(("multiple_documents","pagination","conflict_number","unsupported_kind","conflict_seller","conflict_buyer","conflict_issue"))]
             pending_push = [
                 i for i, r in enumerate(session.rows)
                 if r.get("checked") and not r.get("decision") and r["fields"].get("items")
-                and session.matches.get(i) not in ("registered", "file_created", "symfonia_match", "foreign_firm", "proforma", "outside_year")
+                and session.matches.get(i) not in ("registered", "file_created", "symfonia_match", "foreign_firm", "proforma", "outside_year", "duplicate_candidate", "local_match")
                 and not (r.get("sync") or {}).get("revision")
             ]
             if pending_push and not indices:
                 def push_ready():
-                    from .sync import synchronize, local_reason
-                    saved = conflict = local = 0
-                    reasons = set()
+                    from .sync import synchronize
+                    confirmed = []
+                    conflicts = []
                     for idx in pending_push:
                         r = session.rows[idx]
                         if (r.get("sync") or {}).get("firm") != company["id"]:
@@ -948,39 +972,25 @@ class Window(W.QMainWindow):
                             rows[idx] = dict(r, sync=dict(firm=company["id"], revision=0, dirty=True))
                             session.persist(rows, session.events)
                         res = synchronize(session, client, company, only=idx)
-                        saved += res["saved"]
-                        conflict += res["conflict"]
-                        local += res["local"]
-                        if res["local"]:
-                            reasons.add(local_reason(session, company, idx))
+                        if res["saved"]: confirmed.append(idx)
+                        if res["conflict"]:
+                            conflicts.append(idx)
                     session.matches = quick.match_rows(session, session.register)
+                    session.matches.update(dict.fromkeys(conflicts,"duplicate_candidate"))
                     for i, r in enumerate(session.rows):
                         if (r.get("sync") or {}).get("revision") and not r["sync"]["dirty"]:
                             session.matches[i] = "registered"
-                    return dict(saved=saved, conflict=conflict, local=local, reasons=sorted(reasons))
+                    quick.approve_saved(session,confirmed)
+                    storage.save_alerts(session)
+                    return len(confirmed)
                 def pushed(res):
                     self.index = None
                     self.refresh()
-                    parts = [f"{self.t('auto_saved')}: {res['saved']}"]
-                    if res["conflict"]:
-                        parts.append(f"{self.t('Konflikty|Конфлікти')}: {res['conflict']}")
-                    if res["local"]:
-                        rtxt = ", ".join(self.t(k) for k in res["reasons"])
-                        parts.append(f"{self.t('local_only')}: {res['local']}" + (f" ({rtxt})" if rtxt else ""))
-                    if foreign_count:
-                        parts.append(f"{self.t('skipped_foreign')}: {foreign_count}")
-                    self.banner.setText("   ·   ".join(parts))
+                    self.banner.setText(self.batch_notice(session))
                 self.run(push_ready, pushed)
                 return
             if not indices:
-                reg = sum(1 for st in session.matches.values() if st in ("registered","file_created"))
-                dups = sum(1 for st in session.matches.values() if st in ("symfonia_match","duplicate_candidate"))
-                if reg or dups:
-                    extra = []
-                    if reg: extra.append(f"{self.t('registered')}: {reg}")
-                    if dups: extra.append(f"{self.t('duplicate_candidate')}: {dups}")
-                    if foreign_count: extra.append(f"{self.t('skipped_foreign')}: {foreign_count}")
-                    self.banner.setText("   ·   ".join(extra))
+                self.banner.setText(self.batch_notice(session))
                 return
             cfg=client.profile
             if not cfg["ai"] or not cfg["configured"]:
@@ -989,28 +999,20 @@ class Window(W.QMainWindow):
             if cfg["automatic"]:
                 self.banner.setText(self.balance()+"   ·   Gemini")
             message=self.prompt()+"\n"+"\n".join(f'{session.rows[i]["name"]}   ·   {session.rows[i]["pages"]}' for i in indices[:10])
-            if not cfg["automatic"] and W.QMessageBox.question(self,"Gemini",message,W.QMessageBox.Yes|W.QMessageBox.No,W.QMessageBox.No)!=W.QMessageBox.Yes:
+            if not ask_first and not cfg["automatic"] and W.QMessageBox.question(self,"Gemini",message,W.QMessageBox.Yes|W.QMessageBox.No,W.QMessageBox.No)!=W.QMessageBox.Yes:
                 return
             def done(result):
                 self.index = None
                 count,status = result
-                stats = getattr(session, "last_run", {})
-                total_foreign = sum(1 for i in range(len(session.rows)) if self._is_foreign(i))
                 self.filter.setCurrentIndex(self.filter.findData("anomalies"))
                 self.refresh()
-                parts = [
-                    self.t("Gotowe do TXT|Готові до TXT")+f": {len(getattr(session,'ready',{}))}",
-                    f"{self.t('anomalies')}: {stats.get('anomalies', 0)}",
-                ]
-                if total_foreign:
-                    parts.append(f"{self.t('skipped_foreign')}: {total_foreign}")
-                if stats.get("conflict"):
-                    parts.append(f"{self.t('Konflikty|Конфлікти')}: {stats['conflict']}")
-                parts.extend([f"{count}/{len(indices)}", self.gemini_status(status), self.balance()])
-                self.banner.setText("   ·   ".join(parts))
+                note=self.batch_notice(session)
+                if status!="ok":
+                    note+=f"   ·   {count}/{len(indices)}   "+self.gemini_status(status)
+                self.banner.setText(note)
             self.run(lambda:quick.recognize(session,indices,self.progress.emit,auto_sync=True),done)
         self.run(lambda:quick.prepare(paths,client,company,actor,starts=starts,history=self.history_keys,
-            root=self.root,resume=resume,internal=internal,progress=self.progress.emit),loaded)
+            root=self.root,resume=resume,internal=internal,progress=self.progress.emit,segment_pdf=allowed),loaded)
 
     def open_folder(self):
         self.workspace()
@@ -1069,6 +1071,7 @@ class Window(W.QMainWindow):
             self.session.update(i, merged, "recognize", checked=accepted, firm=firm_id)
             self.session.matches=quick.match_rows(self.session,self.session.register)
             storage.organize(self.session,i)
+            storage.save_alerts(self.session)
             self.index=None
             self.pending.pop(i,None)
             self.refresh()

@@ -67,6 +67,9 @@ def details_schema():
 
 
 def normalize_number(value):
+    # Polish thousands separators, only when grouping and decimal places are unambiguous.
+    if isinstance(value,str) and re.fullmatch(r"-?[0-9]{1,3}(?:[ ][0-9]{3})+[.,][0-9]{2}",value):
+        value=value.replace(" ","")
     if isinstance(value,str) and re.fullmatch(r"-?[0-9]{1,18},[0-9]{1,8}",value):
         return value.replace(",",".")
     return value

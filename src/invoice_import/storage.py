@@ -201,3 +201,64 @@ def lookup(root,firm,digest):
 def exports(root,firm,rows):
     months = {month(root,firm,r["fields"]["fields"]) for r in rows}
     return directory((months.pop() if len(months)==1 else folder(root,firm)/"Różne miesiące")/FOLDERS["txt"])
+
+DUPLICATES = {"duplicate_candidate","registered","file_created","symfonia_match","local_match","duplicate"}
+
+
+def alert_reason(session,i):
+    row=session.rows[i]
+    kind=row["fields"].get("kind","")
+    state=session.matches.get(i)
+    if state=="foreign_firm" or foreign(row["fields"],session.owner):
+        return "foreign_firm"
+    if i in getattr(session,"ready",{}):
+        return ""
+    if row.get("decision")=="duplicate" or row["fields"].get("duplicateMark"):
+        return "duplicate_candidate"
+    if state in DUPLICATES:
+        if state in ("file_created","registered") and (row.get("sync") or {}).get("revision"):
+            return getattr(session,"booking_errors",{}).get(i,"")
+        return state
+    if row.get("decision"):
+        return row["decision"]
+    if state in ("outside_year","proforma") or kind in ("statement","proforma","correction"):
+        return state if state=="outside_year" else kind
+    if "duplicate_candidate" in getattr(session,"check_errors",{}).get(i,[]):
+        return "duplicate_candidate"
+    if row.get("checked"):
+        return getattr(session,"booking_errors",{}).get(i,"" if (row.get("sync") or {}).get("revision") else "local_only")
+    reasons=getattr(session,"check_errors",{}).get(i) or row["fields"].get("ocrReview")
+    if reasons:
+        return reasons[0]
+    return next((s for s in row.get("source",[]) if s in ("pagination","unsupported_kind","multiple_documents")), "review")
+
+
+def save_alerts(session):
+    if not getattr(session,"root",None) or not session.scope.get("selected"):
+        return
+    alerts=[]
+    for i,row in enumerate(session.rows):
+        reason=alert_reason(session,i)
+        if reason:
+            alerts.append(dict(reason=reason,name=row["name"],number=row["fields"].get("number",""),
+                               pages=row["pages"],digest=row["digest"],output=row["output"]))
+    save_json(session.work.parent/"alerts.json",alerts)
+
+
+def alerts(root,firm):
+    if not root:
+        return
+    base=runs(root,firm).resolve()
+    for path in sorted(base.glob("*/alerts.json"),reverse=True):
+        if not path.resolve().is_relative_to(base):
+            continue
+        try:
+            rows=json.loads(path.read_bytes())
+            work=(path.parent/"Podział").resolve()
+            for item in rows:
+                link=(work/item["output"]).resolve() if item["output"] else None
+                if link and (not link.is_relative_to(work) or not work.is_relative_to(base)):
+                    continue
+                yield dict(item,path=link,session=path.parent.name)
+        except (ValueError,TypeError,KeyError,OSError):
+            continue

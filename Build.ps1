@@ -20,6 +20,7 @@ Invoke-Checked $py @("-m","PyInstaller","--noconfirm","--windowed","--onedir","-
   "--version-file","$PSScriptRoot\packaging\version.txt","--paths","$PSScriptRoot\src","--hidden-import","PySide6.QtSvg","--icon","$PSScriptRoot\src\invoice_import\invoice.ico",
   "--add-data","$PSScriptRoot\src\invoice_import\*.svg;invoice_import","--add-data","$PSScriptRoot\src\invoice_import\invoice.ico;invoice_import",
   "packaging\start.py")
+Invoke-Checked "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" @("/nologo","/target:exe","/resource:packaging\release.xml,release.xml","/out:build\release\InvoiceImport\Updater.exe","packaging\Updater.cs")
 $bin="build\release\InvoiceImport\_internal"
 $dest="$bin\ocr"
 New-Item -ItemType Directory -Force "$dest\tessdata\configs" | Out-Null

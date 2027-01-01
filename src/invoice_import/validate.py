@@ -23,11 +23,19 @@ def totals(row):
     return values
 
 
-def breakdown(rows, currency, groups):
+def vat_matches(values,rate):
+    net,vat,gross=values
+    pct=Decimal(rate)
+    direct=(net*pct/100).quantize(Decimal(".01"),rounding=ROUND_HALF_UP)
+    inverse=(gross*pct/(100+pct)).quantize(Decimal(".01"),rounding=ROUND_HALF_UP)
+    return vat in (direct,inverse)
+
+
+def breakdown(rows, currency, groups, *, printed=(), checked_items=None):
     by_rate = defaultdict(lambda: [Decimal(0)] * 3)
     if not isinstance(rows, list):
         raise ValueError
-    for row in rows:
+    for index,row in enumerate(rows):
         if not isinstance(row, dict) or row.get("currency", currency) != currency:
             raise ValueError
         rate = row.get("rate")
@@ -36,9 +44,14 @@ def breakdown(rows, currency, groups):
         values = totals(row)
         if rate in ("0", "ZW", "NP") and values[1]:
             raise ValueError
-        if rate.isdigit():
-            expected = (values[0] * Decimal(rate) / 100).quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
-            require(expected == values[1], "Розбіжність VAT")
+        if rate.isdigit() and not vat_matches(values,rate):
+            # A printed VAT subtotal can be the exact sum of individually rounded lines.
+            if groups:
+                require(checked_items and tuple(checked_items.get(rate,()))==values, "Розбіжність VAT")
+            else:
+                proof=[index,rate,*(format(v,".2f") for v in values)]
+                expected=(values[0]*Decimal(rate)/100).quantize(Decimal(".01"),rounding=ROUND_HALF_UP)
+                require(proof in printed and abs(expected-values[1])==Decimal(".01"), "Розбіжність VAT")
         for i, value in enumerate(values):
             by_rate[rate][i] += value
     return by_rate
@@ -50,8 +63,8 @@ def reconcile(doc):
         ctx.prec = 40
         total = totals(doc)
         require(total[0] > 0, "Потрібна додатна сума netto")
-        items = breakdown(doc.get("items"), doc.get("currency"), False)
-        groups = breakdown(doc.get("vatGroups"), doc.get("currency"), True)
+        items = breakdown(doc.get("items"), doc.get("currency"), False, printed=doc.get("ocrPrintedVat",()))
+        groups = breakdown(doc.get("vatGroups"), doc.get("currency"), True, checked_items=items)
         require(items and items == groups, "Розбіжність позицій і груп VAT")
         require(tuple(map(sum, zip(*items.values()))) == total, "Розбіжність підсумків")
         if doc.get("payable") is not None:

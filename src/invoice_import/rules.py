@@ -125,7 +125,7 @@ def propose(owner, doc, year, plan, rules, card, *, history, split=None, start=N
         policy = policy_for(rules, direction, doc["kind"])
         with localcontext() as ctx:
             ctx.prec = 40
-            groups = breakdown(doc["items"], doc["currency"], False)
+            groups = breakdown(doc["items"], doc["currency"], False, printed=doc.get("ocrPrintedVat",()))
             vat_groups = [dict(rate=k, **{f: format(v, ".2f") for f, v in zip(MONEY, values)})
                           for k, values in groups.items()]
             allocations = _allocate(doc, policy, split)

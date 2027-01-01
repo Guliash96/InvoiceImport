@@ -35,20 +35,26 @@ def image(page, dpi=220):
     return page.get_pixmap(dpi=dpi, colorspace=pdf.csGRAY).tobytes("png")
 
 
-def tesseract(png, *, tsv=False):
+def tesseract(png, *, tsv=False, psm=6):
     import sys, os
     bundle = Path(getattr(sys,"_MEIPASS","."))/"ocr"
     exe = bundle/"tesseract.exe" if getattr(sys,"frozen",False) else Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
     env = os.environ.copy()
     if getattr(sys,"frozen",False):
         env["TESSDATA_PREFIX"] = str(bundle/"tessdata")
-    job = subprocess.run([exe, "stdin", "stdout", "-l", "pol+eng", "--psm", "6", "tsv" if tsv else "txt"],
+    job = subprocess.run([exe, "stdin", "stdout", "-l", "pol+eng", "--psm", str(psm), "tsv" if tsv else "txt"],
                          input=png, env=env, capture_output=True, check=True, timeout=45,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return job.stdout.decode("utf-8")
 
 
+MONTHS_PL = "stycznia lutego marca kwietnia maja czerwca lipca sierpnia września października listopada grudnia".split()
+
+
 def issue_iso(value):
+    written = re.fullmatch(r"(\d{1,2})\s+([a-ząćęłńóśźż]+)\s+(\d{4})(?:\s*r\.?)?", value.strip().lower())
+    if written and written[2] in MONTHS_PL:
+        return date(int(written[3]), MONTHS_PL.index(written[2])+1, int(written[1])).isoformat()
     m = re.fullmatch(r"([0-9]{2}|[0-9]{4})([./-])([0-9]{2})\2([0-9]{2}|[0-9]{4})", value.strip())
     require(m and len(m[1]) != len(m[4]), "invalid_date")
     parts = [m[1], m[3], m[4]]
@@ -63,6 +69,9 @@ def fields(text):
     # KSeF printouts have a bare page counter and several "Faktura ..." body labels.
     ksef = "krajowy system e-faktur" in text and "numer faktury:" in text
     headings = re.findall(r"(?m)^[ \t]*("+HEADER+r")(?=\s|:|$)", text)
+    if len(headings)>1 and headings[0].startswith("faktura"):
+        # A repair description ("korekta naciągu ...") is not a second invoice title.
+        headings=re.findall(r"(?m)^[ \t]*(?!korekta (?:naci[ąa]gu|ustawienia|geometrii|ciśnienia)\b)("+HEADER+r")(?=\s|:|$)", text)
     if ksef:
         headings = re.findall(r"(?m)^\s*(faktura (?:podstawowa|zaliczkowa|korygująca|rozliczeniowa))\s*$", text)
     title = headings[0] if headings else text
@@ -121,7 +130,14 @@ def fields(text):
             result.pop("issue")
             issues.append("invalid_date")
     if "part" not in result and re.search(r"\b(?:strona|page)\b", text):
-        issues.append("pagination")
+        # Standalone page 1 with a closing VAT table, not a 1/2 or continuation.
+        markers=re.findall(r"(?m)^.*\b(?:strona|page)\b.*$",text)
+        closed=(len(markers)==1 and re.fullmatch(r"\s*(?:strona|page)\s*:?\s*1\s*",markers[0])
+                and re.search(r"(?m)netto.*vat.*brutto",text)
+                and any(len(re.findall(r"\d+[.,]\d{2}\b",s))>=3 for s in text.splitlines() if s.strip().startswith("razem"))
+                and not re.search(r"do przeniesienia|ciąg dalszy|continued|przeniesiono",text))
+        if not closed:
+            issues.append("pagination")
     if not headings and re.search(r"(?m)^przyczyna korekty\s*:", text):
         result["correctionContinuation"] = True
     return dict(result, issues=issues)

@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 import re
 from tempfile import mkdtemp
-from . import gemini, intake, storage
+from . import gemini, intake, storage, segment
 from .domain import nip, require
 from .review import Review
 
@@ -90,7 +90,7 @@ def match_rows(session,known):
     return result
 
 
-def prepare(paths,client,company,actor,*,starts=None,root=None,history=(),resume=None,internal=False,progress=None):
+def prepare(paths,client,company,actor,*,starts=None,root=None,history=(),resume=None,internal=False,progress=None,segment_pdf=False):
     paths = [Path(p) for p in paths]
     require(paths or resume,"selection")
     if root is None:
@@ -98,12 +98,18 @@ def prepare(paths,client,company,actor,*,starts=None,root=None,history=(),resume
     home = resume or storage.begin(root,company,paths,starts,internal)
     lock = storage.managed_session(home)
     paths,starts = storage.originals(home,progress)
+    starts,hints=segment.plan(home,paths,starts,client,company,segment_pdf,progress)
     work = home/"Podział"
     batch = intake.scan_folder(paths[0].parent,work,company["nip"],selected=paths,starts=starts,
                                progress=lambda name,n:progress(f"PDF / OCR   {name}   ·   {n}") if progress else None)
     session = Review(work,batch,str(company["year"]),actor)
+    for row in session.rows:
+        if row["pages"]:
+            name=row["name"]
+            pages=batch["files"][name]["pages"]
+            segment.confirm(row,hints.get((name,row["pages"][0])),[pages[j-1] for j in row["pages"]])
     storage.attach(session,company,root,lock)
-    session.history_keys = history
+    session.history_keys = set(history)
     session.reference = client.sources(company)
     session.refresh()
     session.matches = compare(session,client,company)
@@ -118,6 +124,7 @@ def prepare(paths,client,company,actor,*,starts=None,root=None,history=(),resume
                 events.append(metric(session,i,"duplicate"))
     if events:
         client.events(company,events)
+    storage.save_alerts(session)
     return session
 
 
@@ -151,7 +158,7 @@ def can_auto_accept(session, i, fields, *, issue_check=None, matches=None):
     if "foreign_firm" in row.get("source", ()) or storage.foreign(fields, session.owner):
         return False, ["foreign_firm"]
     reasons = []
-    if set(row.get("source",())) & {"multiple_documents","pagination","conflict_number","crop"}:
+    if set(row.get("source",())) & {"multiple_documents","pagination","conflict_number","crop","unsupported_kind","conflict_seller","conflict_buyer","conflict_issue"}:
         reasons.append("pagination")
     if not issue_check or not issue_check.get("confirmed"):
         reasons.append("issue")
@@ -216,7 +223,7 @@ def can_auto_accept(session, i, fields, *, issue_check=None, matches=None):
             reasons.extend(flags)
     current_matches = session.matches if matches is None else matches
     match = current_matches.get(i)
-    if match in ("duplicate_candidate", "symfonia_match", "registered", "file_created", "foreign_firm", "proforma", "outside_year"):
+    if match in ("duplicate_candidate", "local_match", "symfonia_match", "registered", "file_created", "foreign_firm", "proforma", "outside_year"):
         reasons.append(match)
     reasons = list(dict.fromkeys(reasons))
     return not reasons, reasons
@@ -279,6 +286,7 @@ def export_ready(session, root):
     for i in session.ready:
         session.matches[i]="file_created"
     session.ready.clear()
+    storage.save_alerts(session)
     return path
 
 
@@ -290,12 +298,13 @@ def recognize(session, indices, progress=None, *, auto_sync=False):
             stats["ready"]=sum(i in session.ready for i in saved)
             stats["anomalies"]+=len(saved)-stats["ready"]
         session.last_run=stats
+        storage.save_alerts(session)
         return done,status
     done = 0
     stats = dict(saved=0, anomalies=0, foreign=0, conflict=0)
     for i in indices:
         row = session.rows[i]
-        if session.matches[i] not in ("draft", "review", "local_match") or row["checked"] or row["decision"]:
+        if session.matches[i] not in ("draft", "review") or row["checked"] or row["decision"]:
             continue
         if progress:
             progress(f"Gemini + OCR   {done+1}/{len(indices)}    "+row["name"])
@@ -318,6 +327,8 @@ def recognize(session, indices, progress=None, *, auto_sync=False):
                 session, i, fields, issue_check=result.get("issueCheck"), matches=preview
             )
         firm_id = session.remote[1]["id"] if accepted and hasattr(session, "remote") else None
+        session.check_errors=getattr(session,"check_errors",{})
+        session.check_errors[i]=anomalies
         session.update(i, fields, "recognize", checked=accepted, firm=firm_id)
         session.matches = match_rows(session, session.register)
         storage.organize(session, i)
@@ -331,6 +342,7 @@ def recognize(session, indices, progress=None, *, auto_sync=False):
                     stats["saved"] += 1
                     saved.append(i)
                 elif counts["conflict"]:
+                    session.check_errors[i]=["duplicate_candidate"]
                     stats["conflict"] += 1
                 else:
                     stats["anomalies"] += 1
@@ -351,6 +363,9 @@ def merge(row,result):
                 f[key] = intake.issue_iso(f[key])
             except ValueError:
                 f.setdefault("ocrReview", []).append(key)
+    if f.get("number"):
+        f["number"]=re.sub(r"\s*/\s*", "/", f["number"].strip())
+    segment.compare(row.get("segment"),f,result.get("issueCheck"))
     prior = row["fields"]
     if not f.get("kind"):
         f["kind"]=prior.get("kind","other")

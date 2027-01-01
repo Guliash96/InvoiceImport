@@ -86,7 +86,14 @@ class Review:
         count = len(self.rows[i]["pages"])
         if send is gemini._request:
             require(hasattr(self,"remote"),"login")
-            return gemini.recognize_cloud(*self.remote,invoice_pdf(data,list(range(1,count+1))),self.rows[i]["digest"])
+            rendered = invoice_pdf(data,list(range(1,count+1)))
+            if len(rendered)>6*1024**2 and count<=30:
+                from .segment import packet
+                with pdf.open(stream=data,filetype="pdf") as src:
+                    rendered,n=packet(src,0)
+                    if n!=count:
+                        return dict(status="size")
+            return gemini.recognize_cloud(*self.remote,rendered,self.rows[i]["digest"])
         categories = sorted({key for policy in self.context.get("rules",{}).values()
                              for key in policy.get("categories",{})})
         return gemini.benchmark(self.ledger, "details_pdf", invoice_pdf(data, list(range(1, count+1))),
@@ -131,7 +138,7 @@ class Review:
         doc = deepcopy(self.context.get("documents", {}).get(row["digest"], {}))
         for role in ("seller", "buyer"):
             doc.setdefault(role, {}).update(role=role, nip=f.get(role))
-        for field in ("number", "kind", "currency", "net", "vat", "gross", "items", "vatGroups"):
+        for field in ("number", "kind", "currency", "net", "vat", "gross", "items", "vatGroups", "ocrPrintedVat"):
             if field in f:
                 if field in ("items","vatGroups"):
                     prior = doc.get(field,[])

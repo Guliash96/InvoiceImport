@@ -124,7 +124,7 @@ class Queue(W.QDialog):
         bar.addWidget(logo)
         bar.addWidget(named("InvoiceImport","brand"))
         bar.addSpacing(14)
-        bar.addWidget(named("DEMO" if demo else "1.1.1","badge"))
+        bar.addWidget(named("DEMO" if demo else "1.1.4","badge"))
         bar.addStretch()
         bar.addWidget(named(firm["name"].removesuffix("  /  DEMO"),"firm"))
         bar.addSpacing(12)
@@ -263,6 +263,17 @@ class Queue(W.QDialog):
             self.log.doubleClicked.connect(self.audit)
             button(line(events),t("Porównaj zmiany|Порівняти зміни"),self.audit)
         if not demo:
+            skipped=page("Pominięte PDF|Пропущені PDF","invoice")
+            self.skipped_index=self.tabs.count()-1
+            header=line(skipped)
+            header.addWidget(named(t("Pominięte PDF na tym komputerze|Пропущені PDF на цьому комп’ютері"),"title"))
+            header.addStretch()
+            button(header,t("Otwórz PDF|Відкрити PDF"),self.preview_skipped,True)
+            self.skipped=table([t(k) for k in ("Powód|Причина","Numer|Номер","Plik|Файл","Strony|Сторінки","Sesja|Сеанс")])
+            self.skipped.setSelectionMode(W.QAbstractItemView.SingleSelection)
+            self.skipped.doubleClicked.connect(self.preview_skipped)
+            skipped.addWidget(self.skipped)
+            self.skipped_rows=[]
             from .management import Analytics, Admin
             self.analytics=Analytics(self,page("Analityka|Аналітика","clock"))
             self.analytics_index=self.tabs.count()-1
@@ -297,7 +308,26 @@ class Queue(W.QDialog):
             self.signing_out=True
             self.reject()
 
+    def preview_skipped(self):
+        i=self.skipped.currentRow()
+        if i<0 or self.worker:
+            return
+        row=self.skipped_rows[i]
+        if not row["path"] or not row["digest"]:
+            return self.info.setText(self.t("no_pdf"))
+        self.attachments[row["digest"]]=row["path"]
+        try:
+            open_pdf(self,dict(digest=row["digest"],fields=dict(fields=dict(number=row["number"] or row["name"]))))
+        finally:
+            self.attachments.pop(row["digest"],None)
+
     def open_tab(self,index):
+        if index==self.skipped_index:
+            self.skipped_rows=list(storage.alerts(getattr(self.host,"root",None),self.firm))
+            populate(self.skipped,[(self.t(r["reason"]),r["number"] or "—",r["name"],
+                    ", ".join(map(str,r["pages"])),r["session"]) for r in self.skipped_rows])
+            self.skipped.selectRow(0)
+            return
         if index==self.analytics_index:
             self.analytics.refresh()
         elif index>self.analytics_index:
@@ -539,7 +569,7 @@ class Queue(W.QDialog):
         done(result)
 
     def poll(self):
-        if (not self.demo and self.tabs.currentIndex()>=self.analytics_index) or self.worker or not self.data or self.modal or W.QApplication.activeModalWidget() not in (None,self):
+        if (not self.demo and self.tabs.currentIndex()>=self.skipped_index) or self.worker or not self.data or self.modal or W.QApplication.activeModalWidget() not in (None,self):
             return
         def signature(rows):
             return sorted((r["id"],r["revision"],r["batch_id"]) for r in rows)
@@ -566,7 +596,7 @@ class Queue(W.QDialog):
         self.run(poll_state,checked,True)
 
     def refresh(self):
-        if not self.demo and self.tabs.currentIndex()>=self.analytics_index:
+        if not self.demo and self.tabs.currentIndex()>=self.skipped_index:
             return self.open_tab(self.tabs.currentIndex())
         self.run(lambda:self.client.workspace(self.firm),self.display)
 

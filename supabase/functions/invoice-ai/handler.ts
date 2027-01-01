@@ -1,6 +1,8 @@
 import { PDFDocument } from "npm:pdf-lib@1.17.1";
 import extract from "./extract.json" with { type: "json" };
 
+import segment from "./segment.json" with { type: "json" };
+
 const base = Deno.env.get("SUPABASE_URL")!;
 const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const reply = (value: unknown, status = 200) =>
@@ -64,7 +66,7 @@ export async function handler(req: Request) {
       await rpc("key", { secret });
       return reply({ ok: true });
     }
-    if (!["check", "recognize"].includes(action)) return fail("invalid");
+    if (!["check", "recognize", "segment"].includes(action)) return fail("invalid");
     const cfg = await rpc(action === "check" ? "check" : "prepare", { firm });
     if (cfg.error) return fail(cfg.error);
     const url = "https://generativelanguage.googleapis.com/v1beta/models/" +
@@ -104,14 +106,15 @@ export async function handler(req: Request) {
       doc.catalog.Pages().Count().asNumber() !== pages
     ) return fail("size");
     const digest = await hash(bytes);
+    const task = action === "segment" ? segment : extract;
     const contents = [{
-      parts: [{ text: extract.prompt }, {
+      parts: [{ text: task.prompt }, {
         inlineData: { mimeType: "application/pdf", data: pdf },
       }],
     }];
     const generationConfig = {
       responseMimeType: "application/json",
-      responseSchema: extract.schema,
+      responseSchema: task.schema,
       maxOutputTokens: 8192,
       thinkingConfig: { thinkingLevel: "MINIMAL" },
     };

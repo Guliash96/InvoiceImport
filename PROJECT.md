@@ -1,6 +1,10 @@
-# InvoiceImport V1.1.1
+# InvoiceImport V1.1.4
 
-[InvoiceImport 1.1.1](docs/REVIEW.md) · [Setup.exe](dist/InvoiceImport-Setup.exe) · [Облік і Gemini](docs/CLOUD.md), [автопроводки](src/invoice_import/shared.py), [збірка](Build.ps1).
+01.01.2027 · [InvoiceImport 1.1.4](docs/REVIEW.md) · [Оновлення](docs/UPDATES.md) опубліковано. invoice-ai v5. Межі Gemini 10/10 на 17 сторінках, арифметика 10/10, автоматичне прийняття розпізнавання 9/10. Один хибний NIP покупця зупинено. Дублі й інші фірми доступні у «Пропущені PDF». TXT лише кнопкою.
+
+**Попередня версія**
+
+[InvoiceImport 1.1.2](docs/REVIEW.md) · Gemini та OCR на 8 сканах — арифметика 8/8, прийняття розпізнавання 7/8. Розбіжність номера й дати на дублікаті. 5 нових синтетичних перевірок пройшли. Проводки та експорт не перевіряли. Експорт на копії бази відкладено.
 
 [Доступи й БД](docs/CLOUD.md) · [Перевірка інсталятора](packaging/Verify.ps1)
 
