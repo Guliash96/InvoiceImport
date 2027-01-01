@@ -254,7 +254,7 @@ class Booking(W.QDialog):
         self.party.currentIndexChanged.connect(self.fill)
         self.party.setCurrentIndex(self.party.findData(a["party"]) if a else int(bool(tax) and len(self.cards)==1))
         if not tax and not a:
-            matches=[i for i,c in enumerate(self.cards,1) if c["name"].casefold()==self.detected["name"].casefold()]
+            matches=[i for i,c in enumerate(self.cards,1) if shared.same_name_city(c, self.detected)]
             if len(matches)==1:
                 self.party.setCurrentIndex(matches[0])
         self.fill()

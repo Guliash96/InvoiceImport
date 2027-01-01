@@ -23,7 +23,9 @@ declare
         or f->>(roleprefix||'Country') is distinct from 'PL'
         or exists(select from public.contractors c where c.company_id=firm and c.id<>p.id and not c.test_only
           and (regexp_replace(upper(c.nip),'^PL|[ .-]','','g')=tax
-            or lower(regexp_replace(c.name,'[^[:alnum:]]','','g'))=lower(regexp_replace(p.name,'[^[:alnum:]]','','g'))))
+            or (lower(regexp_replace(c.name,'[^[:alnum:]]','','g'))=lower(regexp_replace(p.name,'[^[:alnum:]]','','g'))
+                and lower(regexp_replace(btrim(c.address->>'miejscowosc'),'[[:space:]]+',' ','g'))
+                  = lower(regexp_replace(btrim(p.address->>'miejscowosc'),'[[:space:]]+',' ','g')))))
         or exists(select from public.invoices prior where prior.company_id=firm and prior.contractor_id=p.id
              and prior.approval->'card'->>'nip' is not null and prior.approval->'card'->>'nip'<>tax)
      then raise exception 'conflict'; end if;

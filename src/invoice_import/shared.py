@@ -73,12 +73,22 @@ def invoice_card(fields, role):
     return {k: (fields.get(role+k[0].upper()+k[1:]) or "").strip() for k in ADDRESS}
 
 
+def same_name_city(entry, card):
+    prior = address(entry)
+    return all(card_key(k, card.get(k) or "") and
+               card_key(k, prior[k]) == card_key(k, card[k]) for k in ("name", "city"))
+
+
 def matching_cards(cards, tax, card):
+    """Prefer a unique NIP. Name and city are a single secondary key."""
     if tax:
         exact = [entry for entry in cards if tax_of(entry) == tax]
-        if exact:
+        if len(exact) == 1:
             return exact
-    same = [entry for entry in cards if card_key("name", entry["name"]) == card_key("name", card["name"])]
+        if exact:
+            # Keep the ambiguity visible when the secondary key selects nobody.
+            return [entry for entry in exact if same_name_city(entry, card)] or exact
+    same = [entry for entry in cards if same_name_city(entry, card)]
     if not tax:
         return same
     if len(same) != 1 or (same[0].get("nip") or "").strip():
@@ -126,8 +136,8 @@ def automatic_choice(firm,snapshot,row):
     sale=route=="sale"
     prefix="buyer" if sale else "seller"
     card = invoice_card(f, prefix)
-    require(card["name"],"incomplete_card")
     matches = matching_cards(snapshot["cards"], tax, card)
+    require(card["name"] or (tax and matches), "incomplete_card")
     require(len(matches)<=1,"directory_duplicate")
     choice=dict(confirmed=True,party=None,card=card,operation=f.get("operation") or f["issue"],
                 payment="transfer",vatAccount="221-1" if sale else "221-2")
@@ -137,7 +147,18 @@ def automatic_choice(firm,snapshot,row):
         entry=matches[0]
         require(tax or not entry.get("nip"), "card_conflict")
         prior=address(entry)
-        card.update(align_unit(card, prior))
+        if tax and tax_of(entry) == tax:
+            # The invoice retains its printed data. Use the existing FK identity
+            # as a whole instead of mixing two different addresses.
+            printed = align_unit(card.copy(), prior)
+            card.update(prior)
+            if all(not prior[k] or card_key(k, prior[k]) == card_key(k, printed[k])
+                   for k in ("street", "house", "unit", "postalCode", "city")):
+                for k in ("street", "house", "unit", "postalCode", "city"):
+                    if not card[k]:
+                        card[k] = printed[k]
+        else:
+            card.update(align_unit(card, prior))
         for k,value in prior.items():
             if not tax and value:
                 require(card[k],"incomplete_card")
@@ -258,7 +279,8 @@ def record(firm, accounts, cards, row, choice):
     card = resolve(cards,tax,choice)
     if tax and choice.get("party"):
         printed = invoice_card(f, "buyer" if sale else "seller")
-        require(any(c["id"] == choice["party"] for c in matching_cards(cards, tax, printed)), "card_conflict")
+        candidates = matching_cards(cards, tax, printed)
+        require(len(candidates) == 1 and candidates[0]["id"] == choice["party"], "card_conflict")
     dates = dict(issue=f["issue"])
     for key in ("operation",) + (() if sale else ("received",)):
         value = choice.get(key)

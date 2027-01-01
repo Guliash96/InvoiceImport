@@ -17,7 +17,7 @@ Set-Content "$work\Test.iss" $iss
 & build/tools/IS/ISCC.exe /Q "/O$work" "$work\Test.iss"
 if($LASTEXITCODE){throw "Isolated installer"}
 New-Item $app -ItemType Directory | Out-Null
-Set-Content "$work\Old.cs" '[assembly:System.Reflection.AssemblyInformationalVersion("1.1.4")] class Old { static void Main(){} }'
+Set-Content "$work\Old.cs" '[assembly:System.Reflection.AssemblyInformationalVersion("1.1.5")] class Old { static void Main(){} }'
 & $compiler /nologo "/out:$exe" "$work\Old.cs"
 if($LASTEXITCODE){throw "Baseline stub"}
 Set-Content "$app\fixture.txt" "synthetic"
@@ -47,7 +47,7 @@ try {
         Start-Sleep 1
     }
     if(!(Test-Path 'InvoiceImport-11-*/PASS')){throw "Restart self-check"}
-    if((Get-Item $exe).VersionInfo.ProductVersion -ne '1.1.5'){throw "Update install"}
+    if((Get-Item $exe).VersionInfo.ProductVersion -ne '1.1.6'){throw "Update install"}
     if((Get-Content "$app\fixture.txt") -ne "synthetic"){throw "Fixture"}
-    Write-Output "PASS automatic 1.1.4 to 1.1.5, fixture, restart"
+    Write-Output "PASS automatic 1.1.5 to 1.1.6, fixture, restart"
 } finally {Pop-Location}

@@ -1,8 +1,8 @@
 [Setup]
 AppId={{4202F56E-75B6-4931-A034-B0F4E36D7FD8}
 AppName=InvoiceImport
-AppVersion=1.1.5
-VersionInfoVersion=1.1.5.0
+AppVersion=1.1.6
+VersionInfoVersion=1.1.6.0
 DefaultDirName={localappdata}\Programs\InvoiceImport
 DefaultGroupName=InvoiceImport
 PrivilegesRequired=lowest
