@@ -110,6 +110,13 @@ def parse_details(text, *, legacy=True):
         rows = obj[key]
         require(isinstance(rows, list) and (extended or rows) and len(rows) <= 500, key)
         for row in rows:
+            if key == "items" and isinstance(row, dict):
+                # Optional line figures do not supply accounting totals.
+                for field in ("quantity", "unit", "unitPrice", *VAT_COLUMNS):
+                    if row.get(field) is None:
+                        row[field] = ""
+                if isinstance(row.get("description"), str):
+                    row["description"] = re.sub(r"[\r\n\t]+", " ", row["description"])
             require(isinstance(row, dict) and set(row) == set(columns) - (set() if extended else {"supply"}), key)
             for k, v in row.items():
                 if isinstance(v, str):

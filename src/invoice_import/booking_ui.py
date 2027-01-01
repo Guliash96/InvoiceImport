@@ -236,7 +236,7 @@ class Booking(W.QDialog):
             section.setObjectName("section")
             layout.addWidget(section)
         left.addWidget(item(("NIP   "+tax) if tax else t("Osoba fizyczna · bez NIP|Фізособа · без NIP")))
-        self.cards = [c for c in self.data["cards"] if shared.tax_of(c)==tax]
+        self.cards = shared.matching_cards(self.data["cards"], tax, self.detected) if tax else [c for c in self.data["cards"] if not shared.tax_of(c)]
         self.cards.sort(key=lambda c:c["name"].casefold())
         self.party = W.QComboBox()
         self.party.setEditable(True)
@@ -262,16 +262,16 @@ class Booking(W.QDialog):
             for edit,value in zip(self.edits.values(),("Anna Testowa","Letnia","3","","00-001","Testowo")):
                 edit.setText(value)
         left.addWidget(item(t("Daty dokumentu|Дати документа")))
-        keys = ["operation","due"]+([] if self.sale else ["received"])
-        default = f["issue"] if parent.demo else ""
-        self.dates = grid_fields(left,[(k,t("due_optional" if k=="due" else "missing_"+k),a.get(k,f.get(k,default))) for k in keys])
+        keys = ["operation"] + ([] if self.sale else ["received"])
+        self.dates = grid_fields(left, [(k, t("missing_"+k), a.get(k) or f.get(k)
+                                       or (f["issue"] if k == "operation" else "")) for k in keys])
         if not self.sale and not self.dates["received"].text():
             try:
                 self.dates["received"].setText(shared.received_on(f["issue"]))
             except (ValueError,TypeError):
                 pass
-        for key, edit in self.dates.items():
-            edit.setPlaceholderText("YYYY-MM-DD" if key!="due" else t("YYYY-MM-DD (jak data operacji)|YYYY-MM-DD (як дата операції)"))
+        for edit in self.dates.values():
+            edit.setPlaceholderText("YYYY-MM-DD")
         left.addStretch()
         self.confirm = W.QCheckBox(t("Potwierdzam dane i daty|Дані й дати перевірено"))
         left.addWidget(self.confirm)

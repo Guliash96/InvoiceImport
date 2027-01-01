@@ -59,6 +59,38 @@ def card_key(field, value):
     return text
 
 
+def align_unit(card, prior):
+    """Split a combined address only if the stored house and unit prove both parts."""
+    if not card.get("unit") and prior.get("unit") and prior.get("house"):
+        parts = re.split(r"\s*/\s*", card.get("house", ""))
+        if len(parts) == 2 and all(card_key(k, v) == card_key(k, prior[k])
+                                   for k, v in zip(("house", "unit"), parts)):
+            return dict(card, house=prior["house"], unit=prior["unit"])
+    return card
+
+
+def invoice_card(fields, role):
+    return {k: (fields.get(role+k[0].upper()+k[1:]) or "").strip() for k in ADDRESS}
+
+
+def matching_cards(cards, tax, card):
+    if tax:
+        exact = [entry for entry in cards if tax_of(entry) == tax]
+        if exact:
+            return exact
+    same = [entry for entry in cards if card_key("name", entry["name"]) == card_key("name", card["name"])]
+    if not tax:
+        return same
+    if len(same) != 1 or (same[0].get("nip") or "").strip():
+        return []
+    prior = address(same[0])
+    card = align_unit(card, prior)
+    # Never fill a gap in the invoice from the directory in this fallback.
+    if not all(card_key(k, prior[k]) and card_key(k, card[k]) for k in ADDRESS if k != "unit"):
+        return []
+    return same if all(card_key(k, prior[k]) == card_key(k, card[k]) for k in ADDRESS) else []
+
+
 def compatible(entry,card):
     """Permit filling missing fields and separating a house number already in the street."""
     prior = address(entry)
@@ -93,20 +125,19 @@ def automatic_choice(firm,snapshot,row):
     route,tax=direction(firm,f)
     sale=route=="sale"
     prefix="buyer" if sale else "seller"
-    card={k:(f.get(prefix+k[0].upper()+k[1:]) or "").strip() for k in ADDRESS}
+    card = invoice_card(f, prefix)
     require(card["name"],"incomplete_card")
-    require(f.get("operation"),"missing_operation")
-    matches=[c for c in snapshot["cards"] if (tax_of(c)==tax if tax else
-             fk_cards._name(c["name"])==fk_cards._name(card["name"]))]
+    matches = matching_cards(snapshot["cards"], tax, card)
     require(len(matches)<=1,"directory_duplicate")
-    choice=dict(confirmed=True,party=None,card=card,operation=f["operation"],due=f.get("due"),
+    choice=dict(confirmed=True,party=None,card=card,operation=f.get("operation") or f["issue"],
                 payment="transfer",vatAccount="221-1" if sale else "221-2")
     if not sale:
         choice["received"]=received_on(f["issue"])
     if matches:
         entry=matches[0]
-        require(tax_of(entry)==tax,"card_conflict")
+        require(tax or not entry.get("nip"), "card_conflict")
         prior=address(entry)
+        card.update(align_unit(card, prior))
         for k,value in prior.items():
             if not tax and value:
                 require(card[k],"incomplete_card")
@@ -153,10 +184,16 @@ def suggest(accounts, route, f, *, automatic=False):
         utilities = {k for pattern, k in reference.KEYWORDS if k in ("gas", "electric")
                      and any(re.search(pattern, desc, re.I) for desc in descriptions)}
         leaves = usable(accounts)
+        bookkeeping = any(re.search(pattern, desc, re.I) for pattern, kind in reference.KEYWORDS
+                          if kind == "books" for desc in descriptions)
         for item, description in zip(f.get("items") or [], descriptions):
             detected = {k for pattern, k in reference.KEYWORDS if re.search(pattern, description, re.I)}
             require(len(detected) <= 1, "ambiguous_account")
             category = next(iter(detected), item.get("category"))
+            if (bookkeeping and not detected and category in ("services", "office", "other", "books")
+                    and re.search(r"\b(?:usługi kadrowe|dokumentów kadrowych|obsługa kadrowa|"
+                                  r"rozliczenie potrąceń komorniczych|zmiany w krs)\b", description, re.I)):
+                category = "books"
             # A utility's distribution charges follow the sole explicitly named utility.
             if (not detected and len(utilities) == 1 and category in ("services", "energy", "other")
                     and utility_charge(description, next(iter(utilities)))):
@@ -189,13 +226,13 @@ def resolve(cards, tax, choice):
             and re.fullmatch(r"[0-9]{2}-[0-9]{3}",card["postalCode"]), "incomplete_card")
     name = fk_cards._name(card["name"])
     require(name, "incomplete_card")
-    same = [c for c in cards if fk_cards._name(c["name"]) == name]
-    matches = [c for c in cards if tax_of(c) == tax] if tax else same
+    same = [c for c in cards if card_key("name", c["name"]) == card_key("name", card["name"])]
+    matches = matching_cards(cards, tax, card)
     party = choice.get("party")
     if party:
         require(len(matches)==1, "directory_duplicate")
         entry = matches[0]
-        require(entry["id"] == party and tax_of(entry) == tax and compatible(entry,card)
+        require(entry["id"] == party and (tax or not entry.get("nip")) and compatible(entry,card)
                 and (entry["active"] and not entry["test_only"]) and "needsReview" not in entry["address"]
                 and (entry["address"].get("krajKod") or "PL").upper()=="PL", "card_conflict")
         pos = entry["fk_position"]
@@ -219,26 +256,22 @@ def record(firm, accounts, cards, row, choice):
     route,tax = direction(firm,f)
     sale = route=="sale"
     card = resolve(cards,tax,choice)
+    if tax and choice.get("party"):
+        printed = invoice_card(f, "buyer" if sale else "seller")
+        require(any(c["id"] == choice["party"] for c in matching_cards(cards, tax, printed)), "card_conflict")
     dates = dict(issue=f["issue"])
     for key in ("operation",) + (() if sale else ("received",)):
         value = choice.get(key)
+        if key == "operation" and not value:
+            value = f.get("operation") or dates["issue"]
         require(value, "missing_"+key)
         try:
             require(date.fromisoformat(value).isoformat()==value, "date")
         except ValueError:
             raise ValueError("invalid_date") from None
         dates[key] = value
-    due = choice.get("due")
-    if due is None or (isinstance(due, str) and not due.strip()):
-        dates["due"] = dates["operation"]
-    else:
-        require(isinstance(due, str), "invalid_date")
-        due = due.strip()
-        try:
-            require(date.fromisoformat(due).isoformat()==due, "date")
-        except ValueError:
-            raise ValueError("invalid_date") from None
-        dates["due"] = due
+    # Required Symfonia fields use the operation date, independent of payment terms.
+    dates["due"] = dates["operation"]
     # Supabase uses transfer as the posting mode. Keep the printed method in f.
     require(choice.get("payment")=="transfer", "payment")
     doc = dict(f,dates=dates,payment="transfer",digest=row["digest"])

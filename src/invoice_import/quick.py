@@ -380,14 +380,14 @@ def recognize(session, indices, progress=None, *, auto_sync=False):
 def merge(row,result):
     f = dict(result["fields"])
     # Gemini sometimes copies the printed Polish date despite the ISO prompt.
-    for key in ("issue", "operation", "due"):
+    for key in ("issue", "operation"):
         if f.get(key):
             try:
                 f[key] = intake.issue_iso(f[key])
             except ValueError:
-                # A payment deadline cannot block recognition of an invoice.
-                if key != "due":
-                    f.setdefault("ocrReview", []).append(key)
+                f.setdefault("ocrReview", []).append(key)
+    if not f.get("operation") and f.get("issue") and "operation" not in f.get("ocrReview", []):
+        f["operation"] = f["issue"]
     if f.get("number"):
         f["number"]=identifier(f["number"])
     check = result.get("issueCheck")

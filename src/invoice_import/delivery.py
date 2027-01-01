@@ -84,7 +84,10 @@ def _record(session,row):
     tax=fk_cards.person_key(party) if "personRef" in party else nip(party["nip"])
     require(session.directory,"directory_missing")
     card=fk_cards.resolve(session.directory,session.owner,ctx["cards"][tax],session.external_ids)
-    dates=doc["dates"]
+    dates = dict(doc["dates"])
+    dates["operation"] = dates.get("operation") or dates["issue"]
+    dates["due"] = dates["operation"]
+    doc["dates"] = dates
     for field in ("issue","operation","due","vatPeriod")+(("received",) if purchase else ()):
         value=dates.get(field)
         require(isinstance(value,str),"missing_"+field)

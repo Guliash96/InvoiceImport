@@ -211,6 +211,8 @@ def check_issue(data, result, *, pages=None):
             and None not in operations and fields.get("kind") == "invoice"):
         fields["operation"] = next(iter(operations))
         fields["ocrOperation"] = True
+    if operations and not fields.get("operation"):
+        review.append("operation")
     if fields.get("duplicateMark"):
         review.append("duplicate_candidate")
     for field,hits in evidence.items():
