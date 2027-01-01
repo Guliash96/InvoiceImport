@@ -69,3 +69,47 @@ def reconcile(doc):
         require(tuple(map(sum, zip(*items.values()))) == total, "Розбіжність підсумків")
         if doc.get("payable") is not None:
             require(amount(doc["payable"]) == total[2], "Перевірте суму до сплати")
+
+
+def line_mismatch(row):
+    """(quantity, price, net) when a printed line does not multiply out, else None."""
+    try:
+        q,p,net,gross=(amount(row.get(k)) for k in ("quantity","unitPrice","net","gross"))
+    except ValueError:
+        return None
+    slack=max(Decimal(".01"),Decimal(".005")*abs(q))
+    # The printed unit price may be net or gross.
+    if abs(q*p-net)<=slack or abs(q*p-gross)<=slack:
+        return None
+    return q,p,net
+
+
+def fix_quantities(fields):
+    """Repair a misread quantity only when net / unit price proves it exactly."""
+    unsolved=False
+    for n,row in enumerate(fields.get("items") or [],1):
+        bad=line_mismatch(row)
+        if not bad:
+            continue
+        q,p,net=bad
+        exact=net/p if p else Decimal(0)
+        if exact>0 and exact==exact.quantize(Decimal(".001")) and exact*p==net:
+            new=format(exact.normalize(),"f")
+            fields.setdefault("autoFix",[]).append(dict(line=n,field="quantity",before=row["quantity"],after=new))
+            row["quantity"]=new
+        else:
+            unsolved=True
+    return unsolved
+
+
+def line_amounts(quantity,price,rate):
+    """Net, VAT and gross of an edited line, as strings."""
+    try:
+        q,p=amount(quantity.replace(",",".")),amount(price.replace(",","."))
+    except ValueError:
+        return None
+    cent=Decimal(".01")
+    net=(q*p).quantize(cent,rounding=ROUND_HALF_UP)
+    rate=rate.strip().removesuffix("%").strip()
+    vat=(net*Decimal(rate if rate.isdigit() else 0)/100).quantize(cent,rounding=ROUND_HALF_UP)
+    return format(net,"f"),format(vat,"f"),format(net+vat,"f")

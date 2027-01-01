@@ -118,6 +118,8 @@ for prefix in ("seller","buyer"):
 
 
 LABELS.update({
+    "ambiguous_role":"Nie można ustalić, kto jest sprzedawcą i nabywcą|Не вдалося визначити, хто продавець і покупець",
+    "version_conflict":"W bazie jest ta faktura z innymi danymi|Ця фактура є в базі з іншими даними",
     "due_optional":"Termin płatności (opcjonalnie)|Строк оплати (необов’язково)",
     "not_checked":"Nie potwierdzono|Не підтверджено",
     "auto_saved":"Zapisano automatycznie|Записано автоматично",

@@ -93,7 +93,7 @@ class Review:
                     rendered,n=packet(src,0)
                     if n!=count:
                         return dict(status="size")
-            return gemini.recognize_cloud(*self.remote,rendered,self.rows[i]["digest"])
+            return gemini.recognize_cloud(*self.remote,rendered,self.rows[i]["digest"],source=data,reference=self.reference)
         categories = sorted({key for policy in self.context.get("rules",{}).values()
                              for key in policy.get("categories",{})})
         return gemini.benchmark(self.ledger, "details_pdf", invoice_pdf(data, list(range(1, count+1))),
@@ -113,7 +113,8 @@ class Review:
                    decision=action if action in ("defer", "duplicate", "exclude") else "")
         if firm:
             sync = old.get("sync") or {}
-            new["sync"] = dict(firm=firm, dirty=True,
+            stored = dict(digest=sync["digest"]) if sync.get("firm")==firm and sync.get("digest") else {}
+            new["sync"] = dict(**stored, firm=firm, dirty=True,
                                revision=sync.get("revision",0) if sync.get("firm")==firm else 0)
         else:
             new.pop("sync",None)

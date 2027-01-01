@@ -1,5 +1,7 @@
 # Фірми в Supabase
 
+invoice-ai v6 · locate повертає regions, crop читає одне поле растрового PDF з однієї сторінки. JWT та бюджет збережено. Старі дії підтримуються.
+
 ## invoice-ai v5 · 01.01.2027
 
 [Обробник](../supabase/functions/invoice-ai/handler.ts) додає segment з [окремою схемою](../supabase/functions/invoice-ai/segment.json). Права, перевірка JWT, підрахунок сторінок, бюджет, повтори та settle спільні з recognize. БД не змінювалася. [Тест Edge](../tests/edge_114.ts) використовує підміни. Після розгортання звірено всі чотири файли та підтверджено поділ 2+1 через авторизований запит синтетичного PDF до реального Gemini.

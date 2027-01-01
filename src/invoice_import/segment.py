@@ -126,9 +126,12 @@ def compare(hint, fields, check):
     from .domain import nip
     review = fields.setdefault("ocrReview", [])
     number = compact_number(fields.get("number",""))
-    if hint["number"] and compact_number(hint["number"]) != number:
+    confirmed=check.get("cropConfirmed",())
+    if "number" not in confirmed and hint["number"] and compact_number(hint["number"]) != number:
         review.append("number")
     for role in ("seller","buyer"):
+        if role in confirmed:
+            continue
         try:
             expected = nip(hint[role])
         except ValueError:
@@ -136,7 +139,7 @@ def compare(hint, fields, check):
         printed=check.get("printed_ids",[])
         if expected != fields.get(role) and not (fields.get(role) in printed and expected not in printed):
             review.append(role)
-    if hint["issue"] and hint["issue"] != fields.get("issue"):
+    if "issue" not in confirmed and hint["issue"] and hint["issue"] != fields.get("issue"):
         review.append("issue")
     elif (hint["status"]=="complete" and number and compact_number(hint["number"])==number
           and hint["issue"] and not check.get("local") and check.get("ambiguous") is False

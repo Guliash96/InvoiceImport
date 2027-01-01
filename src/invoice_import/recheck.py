@@ -151,6 +151,9 @@ def check_issue(data, result):
         with intake.pdf.open(stream=data, filetype="pdf") as src:
             for n,page in enumerate(src,1):
                 tsv = intake.tesseract(intake.image(page),tsv=True)
+                if "idPages" in result:
+                    from .regions import ocr_ids
+                    result["idPages"][n]=ocr_ids(tsv)
                 printed_vat(fields,page)
                 for k,values in locate(tsv).items():
                     for value,box in values:

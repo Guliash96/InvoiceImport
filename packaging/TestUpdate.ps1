@@ -17,12 +17,16 @@ Set-Content "$work\Test.iss" $iss
 & build/tools/IS/ISCC.exe /Q "/O$work" "$work\Test.iss"
 if($LASTEXITCODE){throw "Isolated installer"}
 New-Item $app -ItemType Directory | Out-Null
-Set-Content "$work\Old.cs" '[assembly:System.Reflection.AssemblyInformationalVersion("1.1.3")] class Old { static void Main(){} }'
+Set-Content "$work\Old.cs" '[assembly:System.Reflection.AssemblyInformationalVersion("1.1.4")] class Old { static void Main(){} }'
 & $compiler /nologo "/out:$exe" "$work\Old.cs"
 if($LASTEXITCODE){throw "Baseline stub"}
 Set-Content "$app\fixture.txt" "synthetic"
 $parts=(Resolve-Path dist/updates).Path
-$source=(Get-Content packaging/Updater.cs -Raw).Replace('current,Fetch,setup',('current,n=>File.OpenRead(@"'+$parts+'/"+n),setup')).Replace('--after-update','--after-update --self-check')
+# Give the fixture its own application and installer mutexes even if production is open.
+$testName="InvoiceImport-Test-$([guid]::NewGuid())"
+$env:TEST_ENTRY="$work/start.py"
+(Get-Content packaging/start.py -Raw).Replace('InvoiceImport-4202F56E',$testName) | Set-Content $env:TEST_ENTRY -Encoding utf8
+$source=(Get-Content packaging/Updater.cs -Raw).Replace('InvoiceImport-4202F56E',$testName).Replace('current,Fetch,setup',('current,n=>File.OpenRead(@"'+$parts+'/"+n),setup')).Replace('--after-update','--after-update --self-check')
 $source=$source.Replace('Install(setup,Path',('Install(@"'+$work+'\InvoiceImport-Setup.exe",Path'))
 $source=$source.Replace('window.Show();','window.Opacity=0;')
 if(!$source.Contains('current,n=>File.OpenRead') -or !$source.Contains('--self-check') -or $source.Contains('Install(setup,')){throw "Missing mocks"}
@@ -32,7 +36,6 @@ Set-Content "$work\Mock.cs" $source -Encoding utf8BOM
 if($LASTEXITCODE){throw "Compile mock"}
 $env:QT_QPA_PLATFORM='offscreen'
 $env:TEST_APP=$exe
-$env:TEST_ENTRY=(Resolve-Path packaging/start.py).Path
 $python=(Resolve-Path build/venv/Scripts/python.exe).Path
 Push-Location $work
 try {
@@ -44,7 +47,7 @@ try {
         Start-Sleep 1
     }
     if(!(Test-Path 'InvoiceImport-11-*/PASS')){throw "Restart self-check"}
-    if((Get-Item $exe).VersionInfo.ProductVersion -ne '1.1.4'){throw "Update install"}
+    if((Get-Item $exe).VersionInfo.ProductVersion -ne '1.1.5'){throw "Update install"}
     if((Get-Content "$app\fixture.txt") -ne "synthetic"){throw "Fixture"}
-    Write-Output "PASS automatic 1.1.3 to 1.1.4, fixture, restart"
+    Write-Output "PASS automatic 1.1.4 to 1.1.5, fixture, restart"
 } finally {Pop-Location}

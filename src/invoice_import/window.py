@@ -232,6 +232,8 @@ class Window(W.QMainWindow):
         self.tabs.setMinimumHeight(180)
         self.tabs.setSizePolicy(W.QSizePolicy.Expanding,W.QSizePolicy.Ignored)
         right.addWidget(self.tabs, 1)
+        from .booking_ui import recalculate
+        recalculate(self.tables["items"],TABLES["items"])
         self.example = W.QLabel()
         self.example.setTextFormat(Qt.PlainText)
         self.example.setWordWrap(True)
@@ -417,14 +419,15 @@ class Window(W.QMainWindow):
         if self.session:
             self._update_foreign_button()
             for i,r in enumerate(self.session.rows):
-                if not self.show_foreign and self._is_foreign(i):
+                foreign = self._is_foreign(i)
+                if not self.show_foreign and foreign:
                     continue
                 if self.kind_filter.currentIndex() and self.kind_filter.currentData()!=r["fields"].get("kind","other"):
                     continue
                 if self.route_filter.currentIndex() and self.route_filter.currentData()!=r["direction"]:
                     continue
                 if self.filter.currentData()=="anomalies":
-                    if not storage.alert_reason(self.session,i):
+                    if not (foreign or storage.needs_review(self.session,i)):
                         continue
                 if self.filter.currentIndex()==1 or self.filter.currentData() in (r["status"],"anomalies"):
                     self.visible.append(i)
@@ -474,7 +477,7 @@ class Window(W.QMainWindow):
         if self.session.scope.get("selected"):
             state = self.session.matches[self.index]
             entries.insert(0,self.t(state))
-            if state in ("registered","file_created","duplicate_candidate","symfonia_match","foreign_firm"):
+            if state in ("registered","file_created","duplicate_candidate","version_conflict","symfonia_match","foreign_firm"):
                 self.recognize_button.setEnabled(False)
         if self.index in getattr(self.session,"booking_errors",{}):
             from .labels import LABELS
@@ -482,6 +485,20 @@ class Window(W.QMainWindow):
             entries=[self.t("Lista faktur → Kontrahent i konta księgowe|Список фактур → Контрагент і рахунки обліку")]
             if reason in LABELS:
                 entries.append(self.t(reason))
+        from .validate import line_mismatch
+        for n,item in enumerate(r["fields"].get("items") or [],1):
+            bad = line_mismatch(item)
+            if bad:
+                entries.append(self.t("Pozycja|Позиція")+f" {n}: {bad[0]} × {bad[1]} ≠ {bad[2]}")
+        for fix in r["fields"].get("autoFix",[]):
+            entries.append(self.t("Poprawiono ilość, pozycja|Виправлено кількість, позиція")+f" {fix['line']}: {fix['before']} → {fix['after']}")
+        if self.session.scope.get("selected") and self.session.matches[self.index]=="version_conflict":
+            f = r["fields"]
+            key = quick.identity(f)
+            for x in self.session.register:
+                if quick.identity(dict(seller=x["seller_nip"],issue=x["issued"],number=x["number"]))==key:
+                    entries.append(self.t("W bazie|У базі")+f": {x['issued']}, {x.get('gross') or '—'} · PDF: {f.get('issue')}, {f.get('gross')} · "
+                                   +self.t("porównaj z oryginałem i pobierz dane z bazy|звірте з оригіналом і завантажте дані з бази"))
         uncertain = r["fields"].get("ocrReview",[])
         for k,edit in self.edits.items():
             edit.setStyleSheet("background:#ffedc4;color:#754200" if k in uncertain else "")
@@ -527,10 +544,12 @@ class Window(W.QMainWindow):
         doc = self.session.document(r)
         for key,table in self.tables.items():
             rows = f.get(key,doc.get(key,[]))
+            table.blockSignals(True)
             table.setRowCount(len(rows))
             for n,row in enumerate(rows):
                 for k,field in enumerate(TABLES[key]):
                     table.setItem(n,k,W.QTableWidgetItem(str(row.get(field,""))))
+            table.blockSignals(False)
             table.resizeRowsToContents()
         self.check.setChecked(r["checked"])
         self.reason.setText(r["reason"])
@@ -541,10 +560,12 @@ class Window(W.QMainWindow):
             for key, edit in self.edits.items():
                 edit.setText(saved.get(key,""))
             for key, table in self.tables.items():
+                table.blockSignals(True)
                 table.setRowCount(len(saved[key]))
                 for n, row in enumerate(saved[key]):
                     for k, field in enumerate(TABLES[key]):
                         table.setItem(n,k,W.QTableWidgetItem(row[field]))
+                table.blockSignals(False)
             self.reason.setText(reason)
             self.check.setChecked(checked)
         self.explain()
@@ -823,7 +844,7 @@ class Window(W.QMainWindow):
                     text += "     ·     " + ", ".join(reasons)
             self.banner.setText(text)
             if counts["conflict"]:
-                self.warn("Duplikat lub nowsza wersja. Porównaj kolejkę i pobierz dane.|Дубль або новіша версія. Звірте чергу й завантажте дані.")
+                self.warn("W bazie jest inna wersja tej faktury. Porównaj dane i użyj „Pobierz z bazy”.|У базі інша версія цієї фактури. Порівняйте дані й натисніть «Завантажити з бази».")
         def sync_now():
             counts=synchronize(self.session,client,company,only=only,discard=discard)
             if approve and counts["saved"]:
@@ -938,9 +959,9 @@ class Window(W.QMainWindow):
         def loaded(session):
             self.clear()
             self.session = session
-            self.show_foreign = True
+            self.show_foreign = False
             self.folder = str(session.work.parent/"Oryginały")
-            self.filter.setCurrentIndex(1)
+            self.filter.setCurrentIndex(self.filter.findData("anomalies"))
             self.kind_filter.setCurrentIndex(0)
             self.route_filter.setCurrentIndex(0)
             self.refresh()
@@ -976,7 +997,7 @@ class Window(W.QMainWindow):
                         if res["conflict"]:
                             conflicts.append(idx)
                     session.matches = quick.match_rows(session, session.register)
-                    session.matches.update(dict.fromkeys(conflicts,"duplicate_candidate"))
+                    session.matches.update(dict.fromkeys(conflicts,"version_conflict"))
                     for i, r in enumerate(session.rows):
                         if (r.get("sync") or {}).get("revision") and not r["sync"]["dirty"]:
                             session.matches[i] = "registered"
@@ -1043,7 +1064,7 @@ class Window(W.QMainWindow):
         return balance(self.t,self.cloud[0].profile["budget"])
 
     def prompt(self):
-        return self.balance()+"\n"+self.t("Wysłać PDF do płatnego Gemini? Maks. ponowień|Надіслати PDF платному Gemini? Максимум повторів")+f" · {self.cloud[0].profile['retries']}"
+        return self.balance()+"\n"+self.t("Wysłać PDF do płatnego Gemini? Przy rozbieżnościach do 4 dodatkowych odczytów wycinków na fakturę. Limit ponowień|Надіслати PDF платному Gemini? За розбіжностей до 4 додаткових читань фрагментів на фактуру. Ліміт повторів")+f" · {self.cloud[0].profile['retries']}"
 
     def recognize(self):
         if self.index is None:

@@ -161,7 +161,7 @@ def organize(session,only=None):
         dest = month(root,firm,f)
         if "foreign_firm" in r["source"] or foreign(f,firm["nip"]):
             target = root/"Inne firmy"
-        elif state in ("symfonia_match","duplicate_candidate","registered","file_created","local_match") or r["decision"]=="duplicate":
+        elif state in ("symfonia_match","duplicate_candidate","registered","file_created","local_match","version_conflict") or r["decision"]=="duplicate":
             target = dest/FOLDERS["duplicate"]
         elif kind=="proforma":
             target = dest/FOLDERS[kind]
@@ -223,14 +223,20 @@ def alert_reason(session,i):
         return row["decision"]
     if state in ("outside_year","proforma") or kind in ("statement","proforma","correction"):
         return state if state=="outside_year" else kind
-    if "duplicate_candidate" in getattr(session,"check_errors",{}).get(i,[]):
-        return "duplicate_candidate"
+    if state=="version_conflict" or "version_conflict" in getattr(session,"check_errors",{}).get(i,[]):
+        return "version_conflict"
     if row.get("checked"):
         return getattr(session,"booking_errors",{}).get(i,"" if (row.get("sync") or {}).get("revision") else "local_only")
     reasons=getattr(session,"check_errors",{}).get(i) or row["fields"].get("ocrReview")
     if reasons:
         return reasons[0]
     return next((s for s in row.get("source",[]) if s in ("pagination","unsupported_kind","multiple_documents")), "review")
+
+
+def needs_review(session,i):
+    """Only real problems stay in the review list: not stored, foreign or pro forma documents."""
+    reason=alert_reason(session,i)
+    return bool(reason) and reason not in DUPLICATES|{"foreign_firm","proforma"}
 
 
 def save_alerts(session):

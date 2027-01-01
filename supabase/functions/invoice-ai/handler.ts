@@ -3,6 +3,8 @@ import extract from "./extract.json" with { type: "json" };
 
 import segment from "./segment.json" with { type: "json" };
 
+import regions from "./regions.json" with { type: "json" };
+
 const base = Deno.env.get("SUPABASE_URL")!;
 const service = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const reply = (value: unknown, status = 200) =>
@@ -55,7 +57,7 @@ export async function handler(req: Request) {
       if (size > max) return fail("size");
       raw += decoder.decode(chunk, { stream: true });
     }
-    const { action, secret, firm, pdf, document } = JSON.parse(
+    const { action, secret, firm, pdf, document, field } = JSON.parse(
       raw + decoder.decode(),
     );
     raw = "";
@@ -66,7 +68,10 @@ export async function handler(req: Request) {
       await rpc("key", { secret });
       return reply({ ok: true });
     }
-    if (!["check", "recognize", "segment"].includes(action)) return fail("invalid");
+    if (!["check", "recognize", "segment", "locate", "crop"].includes(action)) return fail("invalid");
+    if (action === "crop" && (typeof field !== "string" || !Object.hasOwn(regions.labels, field))) {
+      return fail("invalid");
+    }
     const cfg = await rpc(action === "check" ? "check" : "prepare", { firm });
     if (cfg.error) return fail(cfg.error);
     const url = "https://generativelanguage.googleapis.com/v1beta/models/" +
@@ -106,7 +111,34 @@ export async function handler(req: Request) {
       doc.catalog.Pages().Count().asNumber() !== pages
     ) return fail("size");
     const digest = await hash(bytes);
-    const task = action === "segment" ? segment : extract;
+    if (action === "crop" && pages !== 1) return fail("size");
+    const task = action === "segment" ? segment
+      : action === "crop" ? {
+        prompt: regions.retry + regions.labels[field as keyof typeof regions.labels],
+        schema: regions.schema,
+      }
+      : action === "locate" ? {
+        prompt: extract.prompt + regions.prompt,
+        schema: {
+          ...extract.schema,
+          properties: {
+            ...extract.schema.properties,
+            items: {
+              ...extract.schema.properties.items,
+              items: {
+                ...extract.schema.properties.items.items,
+                properties: {
+                  ...extract.schema.properties.items.items.properties,
+                  supply: { type: "STRING", enum: regions.supply },
+                },
+              },
+            },
+            regions: regions.regions,
+          },
+          required: [...extract.schema.required, "regions"],
+        },
+      }
+      : extract;
     const contents = [{
       parts: [{ text: task.prompt }, {
         inlineData: { mimeType: "application/pdf", data: pdf },
@@ -115,7 +147,7 @@ export async function handler(req: Request) {
     const generationConfig = {
       responseMimeType: "application/json",
       responseSchema: task.schema,
-      maxOutputTokens: 8192,
+      maxOutputTokens: action === "crop" ? 256 : 8192,
       thinkingConfig: { thinkingLevel: "MINIMAL" },
     };
     const count = await google(":countTokens", { contents }, 14000);

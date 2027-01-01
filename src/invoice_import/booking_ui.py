@@ -83,6 +83,23 @@ def grid_fields(layout,pairs,columns=2):
     return result
 
 
+def recalculate(table,columns):
+    """Editing quantity, unit price or rate updates that line's net, VAT and gross."""
+    from .validate import line_amounts
+    def changed(item):
+        if columns[item.column()] not in ("quantity","unitPrice","rate"):
+            return
+        row=item.row()
+        def text(key):
+            cell=table.item(row,columns.index(key))
+            return cell.text().strip() if cell else ""
+        values=line_amounts(text("quantity"),text("unitPrice"),text("rate"))
+        if values:
+            for key,value in zip(("net","vat","gross"),values):
+                table.setItem(row,columns.index(key),W.QTableWidgetItem(value))
+    table.itemChanged.connect(changed)
+
+
 class Edit(W.QDialog):
     def __init__(self,parent,row):
         super().__init__(parent)
@@ -119,6 +136,8 @@ class Edit(W.QDialog):
             for i,r in enumerate(rows):
                 for j,k in enumerate(columns):
                     table.setItem(i,j,W.QTableWidgetItem(r.get(k,"")))
+            if key=="items":
+                recalculate(table,columns)
             table.verticalHeader().setDefaultSectionSize(36)
             table.setHorizontalScrollMode(W.QAbstractItemView.ScrollPerPixel)
             if key=="items":

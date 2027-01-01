@@ -172,9 +172,20 @@ class Client:
                        "&digest=eq."+digest+"&select=fields,revision")
         return rows[0] if rows else None
 
+    def find(self,company,fields):
+        """The stored invoice with the same seller, year and number, whatever file it came from."""
+        from .quick import identity
+        key=identity(fields)
+        if not key:
+            return None
+        rows=self.scoped(company,"invoices","digest,fields,revision,batch_id,seller_nip,issued,number",
+                         extra="&seller_nip=eq."+key[0])
+        return next((r for r in rows if identity(dict(seller=r["seller_nip"],issue=r["issued"],
+                     number=r["number"]))==key),None)
+
     def save_invoice(self,company,row,revision):
         data=self.payload(company,row)
-        return self.call("/rest/v1/rpc/save_invoice",dict(firm=company["id"],fingerprint=row["digest"],
+        return self.call("/rest/v1/rpc/save_invoice",dict(firm=company["id"],fingerprint=(row.get("sync") or {}).get("digest") or row["digest"],
                                                         expected=revision,data=data))
 
     @staticmethod

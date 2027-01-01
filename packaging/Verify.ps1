@@ -26,7 +26,7 @@ function Confirm-Fixture {
     if(Compare-Object $before (Get-FileHash "$settings/*").Hash){throw "Fixture changed"}
 }
 function Confirm-Installed {
-    if((Get-Item $exe).VersionInfo.ProductVersion -ne "1.1.4"){throw "Expected 1.1.4"}
+    if((Get-Item $exe).VersionInfo.ProductVersion -ne "1.1.5"){throw "Expected 1.1.5"}
     $env:QT_QPA_PLATFORM="offscreen"
     $env:PYTHONPATH=""
     $env:PYTHONHOME=""

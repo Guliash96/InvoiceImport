@@ -32,11 +32,19 @@ def local_reason(session, firm, i):
     return "local_only"
 
 
+def remember(session,digest,data,batch=None):
+    """Keep the local copy of the register current, so later matching sees this record."""
+    f = data["fields"]
+    record = dict(digest=digest,seller_nip=f.get("seller"),issued=f.get("issue"),number=f.get("number"),
+                  batch_id=batch,ksef=f.get("ksef"),gross=f.get("gross"))
+    session.register = [r for r in getattr(session,"register",[]) if r["digest"]!=digest]+[record]
+
+
 def synchronize(session,client,firm,*,only=None,discard=False):
     require(session.owner==firm["nip"] and session.year==str(firm["year"]), "foreign_firm")
     edited = {e["index"] for e in session.events}
     rows,events = session.rows.copy(),session.events.copy()
-    counts = dict(saved=0,loaded=0,conflict=0,local=0)
+    counts = dict(saved=0,loaded=0,conflict=0,local=0,exists=0)
     if only is None:
         known = {r["digest"]:r for r in client.scoped(firm,"invoices","digest,revision,batch_id")}
     for i,old in enumerate(rows):
@@ -56,10 +64,19 @@ def synchronize(session,client,firm,*,only=None,discard=False):
                 counts["local"]+=1
                 continue
         rev = sync.get("revision",0)
-        if only is None and sync and not sync["dirty"] and known.get(digest,{}).get("revision")==rev:
+        stored = sync.get("digest") or digest
+        if only is None and sync and not sync["dirty"] and known.get(stored,{}).get("revision")==rev:
             continue
         session.data(i)
-        remote = client.invoice(firm,digest) if only is not None or digest in known else None
+        remote = client.invoice(firm,stored) if only is not None or stored in known else None
+        twin = None
+        find = getattr(client,"find",None)
+        if not remote and find:
+            twin = find(firm,old["fields"])
+            if not isinstance(twin,dict):
+                twin = None
+            else:
+                remote,stored = twin,twin["digest"]
         new = dict(old)
         try:
             local = Client.payload(firm,old)
@@ -67,6 +84,14 @@ def synchronize(session,client,firm,*,only=None,discard=False):
             local = None
         if remote and local==remote["fields"]:
             rev = remote["revision"]
+        elif twin and not discard and not rev:
+            remember(session,stored,twin["fields"],twin["batch_id"])
+            data = twin["fields"]["fields"]
+            if any(data.get(k)!=old["fields"].get(k) for k in ("issue","gross")):
+                counts["conflict"]+=1
+                continue
+            rev = remote["revision"]
+            counts["exists"]+=1
         elif remote and (discard or (not sync.get("dirty") and (sync or i not in edited))):
             data = remote["fields"]
             require(isinstance(data["fields"],dict) and data["decision"] in ("","defer","duplicate","exclude"),"fields")
@@ -85,7 +110,7 @@ def synchronize(session,client,firm,*,only=None,discard=False):
             continue
         else:
             try:
-                rev = client.save_invoice(firm,old,rev)["revision"]
+                rev = client.save_invoice(firm,dict(old,sync=dict(sync,digest=stored)),rev)["revision"]
             except ValueError as exc:
                 if str(exc) not in ("duplicate","stale","request"):
                     raise
@@ -93,6 +118,9 @@ def synchronize(session,client,firm,*,only=None,discard=False):
                 continue
             counts["saved"]+=1
         new["sync"] = dict(firm=firm["id"],revision=rev,dirty=False)
+        if stored!=digest:
+            new["sync"]["digest"] = stored
+        remember(session,stored,dict(fields=new["fields"]))
         rows[i] = new
     if rows!=session.rows:
         session.persist(rows,events)

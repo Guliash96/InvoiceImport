@@ -43,18 +43,15 @@ def read_history(path,company):
 
 
 def compare(session,client,company):
-    session.register = client.scoped(company,"invoices","digest,seller_nip,issued,number,batch_id,ksef:fields->fields->>ksef")
+    session.register = client.scoped(company,"invoices","digest,seller_nip,issued,number,batch_id,ksef:fields->fields->>ksef,gross:fields->fields->>gross")
     return match_rows(session,session.register)
 
 
 def match_rows(session,known):
     by_hash = {r["digest"]:r for r in known}
     keys = {identity(dict(seller=r["seller_nip"],issue=r["issued"],number=r["number"])) for r in known}
-    codes = {r.get("ksef","").upper() for r in known if r.get("ksef")}
-    prior = getattr(session,"prior",[])
-    hashes = {r["digest"] for r in prior}
-    local_keys = {identity(dict(seller=r["seller_nip"],issue=r["issued"],number=r["number"])) for r in prior}
-    local_codes = {r["ksef"].upper() for r in prior if r.get("ksef")}
+    by_key = {identity(dict(seller=r["seller_nip"],issue=r["issued"],number=r["number"])):r for r in known}
+    codes = {(r.get("ksef") or "").upper() for r in known if r.get("ksef")}
     seen = set()
     result = {}
     for i,r in enumerate(session.rows):
@@ -71,10 +68,12 @@ def match_rows(session,known):
             result[i] = "symfonia_match"
         elif r["digest"] in by_hash:
             result[i] = "file_created" if by_hash[r["digest"]]["batch_id"] else "registered"
+        elif key and key in by_key and by_key[key].get("gross"):
+            # Same invoice from another file: the database is the authority.
+            same = (by_key[key]["issued"],by_key[key]["gross"]) == (f.get("issue"),f.get("gross"))
+            result[i] = ("file_created" if by_key[key]["batch_id"] else "registered") if same else "version_conflict"
         elif (key and key in keys) or r["digest"] in seen or code in codes:
             result[i] = "duplicate_candidate"
-        elif r["digest"] in hashes or (key and key in local_keys) or code in local_codes:
-            result[i] = "local_match"
         elif f.get("issue") and not f["issue"].startswith(session.year+"-"):
             result[i] = "outside_year"
         elif f.get("kind") not in ("invoice","advance") or r["source"] or r["checked"] or r["decision"]:
@@ -201,7 +200,9 @@ def can_auto_accept(session, i, fields, *, issue_check=None, matches=None):
     elif not buyer and not person_buyer:
         reasons.append("party")
     direction = "sale" if seller == session.owner else "purchase" if buyer == session.owner else None
-    from .validate import reconcile
+    from .validate import reconcile, line_mismatch
+    if any(line_mismatch(x) for x in fields.get("items") or []):
+        reasons.append("quantity")
     try:
         reconcile(fields)
     except (ValueError, TypeError, KeyError):
@@ -223,7 +224,7 @@ def can_auto_accept(session, i, fields, *, issue_check=None, matches=None):
             reasons.extend(flags)
     current_matches = session.matches if matches is None else matches
     match = current_matches.get(i)
-    if match in ("duplicate_candidate", "local_match", "symfonia_match", "registered", "file_created", "foreign_firm", "proforma", "outside_year"):
+    if match in ("duplicate_candidate", "local_match", "symfonia_match", "registered", "file_created", "version_conflict", "foreign_firm", "proforma", "outside_year"):
         reasons.append(match)
     reasons = list(dict.fromkeys(reasons))
     return not reasons, reasons
@@ -247,7 +248,7 @@ def approve_saved(session,indices):
     for i in indices:
         local=rows[i]
         try:
-            row=remote.get(local["digest"])
+            row=remote.get((local.get("sync") or {}).get("digest") or local["digest"])
             sync=local["sync"]
             require(row and row["revision"]==sync["revision"] and not row["approval"]
                     and not row["batch_id"] and not row.get("outcome")
@@ -341,8 +342,10 @@ def recognize(session, indices, progress=None, *, auto_sync=False):
                 if counts["saved"]:
                     stats["saved"] += 1
                     saved.append(i)
+                elif counts.get("exists"):
+                    session.matches[i] = "registered"
                 elif counts["conflict"]:
-                    session.check_errors[i]=["duplicate_candidate"]
+                    session.check_errors[i]=["version_conflict"]
                     stats["conflict"] += 1
                 else:
                     stats["anomalies"] += 1
@@ -380,7 +383,9 @@ def merge(row,result):
         for item in f.get(key) or []:
             if isinstance(item.get("rate"), str):
                 item["rate"] = item["rate"].strip().removesuffix("%").strip()
-    from .validate import reconcile
+    from .validate import reconcile, fix_quantities
+    if fix_quantities(f):
+        f.setdefault("ocrReview",[]).append("quantity")
     try:
         reconcile(f)
     except (ValueError,TypeError,KeyError):

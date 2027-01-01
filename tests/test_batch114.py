@@ -95,7 +95,7 @@ class Batch(unittest.TestCase):
             self.assertIn("Інші фірми: 1",host.banner.text())
             self.assertIn("Дублі або вже збережені: 1",host.banner.text())
             self.assertFalse(host.export_batch.isHidden())
-            self.assertEqual(len(host.visible),2)
+            self.assertEqual(len(host.visible),0)  # only real problems stay
             self.assertFalse(api.data["batches"])
             self.assertFalse(list(root.rglob("*.TXT")))
             host.export_batch.click()
@@ -126,7 +126,7 @@ class Batch(unittest.TestCase):
             self.assertFalse(list(root.rglob("*.TXT")))
             self.assertFalse(api.data["batches"])
             reasons=[r["reason"] for r in storage.alerts(root,api.firm)]
-            self.assertEqual(reasons,["duplicate_candidate","foreign_firm"])
+            self.assertEqual(reasons,["registered","foreign_firm"])
             app=QApplication.instance() or QApplication([])
             with patch.object(preferences,"HOME",home/"settings"):
                 host=Window("UA")

@@ -11,14 +11,14 @@ class TestUpdates {
     static void Main() {
         string dir=Directory.CreateDirectory("build/check-"+Guid.NewGuid()).FullName;
         string path=Path.Combine(dir,"setup.exe");
-        var old=new Version("1.1.3");
+        var old=new Version("1.1.4");
         Action<int> ignore = p=>{};
         try {
-            Check(!Updater.Download(new Version("1.1.4"),Local,path,ignore),"same version");
+            Check(!Updater.Download(new Version("1.1.5"),Local,path,ignore),"same version");
             Check(!Updater.Download(new Version("1.2.0"),Local,path,ignore),"no downgrade");
             string manifest=File.ReadAllText("dist/updates/latest.txt");
             Check(!Updater.Download(old,n=>new MemoryStream(Encoding.ASCII.GetBytes(
-                manifest.Replace("1.1.4","1.1.5"))),path,ignore),"forged version");
+                manifest.Replace("1.1.5","1.1.6"))),path,ignore),"forged version");
             try {
                 Updater.Download(old,n=>n=="latest.txt"?Local(n):Stream.Null,path,ignore);
                 throw new Exception("accepted truncation");

@@ -1,5 +1,7 @@
 # Межі V1 і залежності F2
 
+1.1.5 · Через різні макети regions.py зіставляє координати Gemini та OCR. До 4 окремих читань фрагментів без підказки. Неоднозначні поля залишаються на перевірку.
+
 01.01.2027 · [InvoiceImport 1.1.4](docs/REVIEW.md) · segment.plan → invoice-ai v5 → перевірка послідовності → intake.scan_folder → quick.recognize → OCR → синхронізація та підготовка. segments.json і alerts.json зберігаються у сеансі. Експорт за кнопкою перевіряє актуальні ревізії.
 
 01.01.2027 · [InvoiceImport 1.1.3](docs/UPDATES.md) · start.py запускає тимчасовий Updater.exe (.NET Framework), який перевіряє підпис і частини пакета, чекає виходу програми й запускає Inno Setup.

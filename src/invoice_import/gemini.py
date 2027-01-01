@@ -120,23 +120,26 @@ def _request(payload):
     raise ValueError("login")
 
 
-def recognize_cloud(client,company,data,digest):
+def recognize_cloud(client,company,data,digest,*,source=None,reference=None):
     """Only rasterized invoice pages leave the workstation. OCR stays local."""
     if len(data)>6*1024**2:
         return dict(status="size")
     try:
-        response=client.edge("recognize",firm=company["id"],document=digest,
+        response=client.edge("locate",firm=company["id"],document=digest,
                              pdf=base64.b64encode(data).decode("ascii"))
         parts=response["candidate"]["content"]["parts"]
-        fields=parse_details("".join(p.get("text","") for p in parts if not p.get("thought")),legacy=False)
+        require(response["candidate"].get("finishReason")=="STOP","review")
+        obj=json.loads("".join(p.get("text","") for p in parts if not p.get("thought")),object_pairs_hook=_unique)
+        require(isinstance(obj,dict),"schema")
+        regions=obj.pop("regions",[])
+        fields=parse_details(json.dumps(obj),legacy=False)
         from .recheck import check_issue
-        result=dict(status="ok",fields=fields)
-        checked=check_issue(data,result)
-        result.update(status=checked["status"],issueCheck=checked["issueCheck"])
-        return result
+        from .regions import verify
+        result=check_issue(data,dict(status="ok",fields=fields,idPages={}))
+        return verify(client,company,digest,source or data,regions,result,reference)
     except (OSError,http.client.HTTPException):
         return dict(status="uncertain")
-    except (ValueError,TypeError,KeyError,IndexError) as exc:
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError) as exc:
         return dict(status=str(exc) if str(exc) in ("role","model","limit","size","missing_key","login","uncertain","request") else "review")
 
 
