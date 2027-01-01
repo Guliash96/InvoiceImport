@@ -95,7 +95,6 @@ def automatic_choice(firm,snapshot,row):
     prefix="buyer" if sale else "seller"
     card={k:(f.get(prefix+k[0].upper()+k[1:]) or "").strip() for k in ADDRESS}
     require(card["name"],"incomplete_card")
-    require(f.get("payment")=="transfer","payment")
     require(f.get("operation"),"missing_operation")
     matches=[c for c in snapshot["cards"] if (tax_of(c)==tax if tax else
              fk_cards._name(c["name"])==fk_cards._name(card["name"]))]
@@ -240,7 +239,8 @@ def record(firm, accounts, cards, row, choice):
         except ValueError:
             raise ValueError("invalid_date") from None
         dates["due"] = due
-    require(choice.get("payment")=="transfer" and f.get("payment","") in ("","transfer"), "payment")
+    # Supabase uses transfer as the posting mode. Keep the printed method in f.
+    require(choice.get("payment")=="transfer", "payment")
     doc = dict(f,dates=dates,payment="transfer",digest=row["digest"])
     doc["tradeRead"] = any(k in f for k in gemini.TRADE)
     for role in ("seller","buyer"):

@@ -273,7 +273,7 @@ class Booking(W.QDialog):
         for key, edit in self.dates.items():
             edit.setPlaceholderText("YYYY-MM-DD" if key!="due" else t("YYYY-MM-DD (jak data operacji)|YYYY-MM-DD (як дата операції)"))
         left.addStretch()
-        self.confirm = W.QCheckBox(t("Potwierdzam dane, daty i płatność przelewem|Дані, дати й оплату переказом перевірено"))
+        self.confirm = W.QCheckBox(t("Potwierdzam dane i daty|Дані й дати перевірено"))
         left.addWidget(self.confirm)
         self.accounts = shared.usable(self.data["accounts"])
         details = W.QListWidget()
@@ -315,9 +315,6 @@ class Booking(W.QDialog):
         bar.addWidget(item(t("Konto VAT|Рахунок ПДВ")))
         bar.addWidget(self.vat,1)
         self.vat.setEnabled(bool(amount(f["vat"])))
-        if f.get("payment") not in ("","transfer",None):
-            hint=t("Ten format obsługuje tylko przelew. Sprawdź sposób płatności.|Цей формат підтримує лише переказ. Звірте спосіб оплати.")
-            self.confirm.setEnabled(False)
         self.preview = item(hint or t("Sprawdź, czy sumy po stronie Wn i Ma są równe.|Перевірте, чи збігаються суми за дебетом і кредитом."))
         self.preview.setObjectName("preview")
         self.preview.setMinimumHeight(98)
@@ -372,7 +369,7 @@ class Booking(W.QDialog):
                           payment="transfer",confirmed=self.confirm.isChecked(),split=split,
                           vatAccount=self.vat.currentText().split(" ")[0],
                           **{k:e.text().strip() for k,e in self.dates.items()})
-            require(choice["confirmed"],"Potwierdź dane kontrahenta, daty i przelew|Підтвердьте дані контрагента, дати й оплату переказом")
+            require(choice["confirmed"],"Potwierdź dane kontrahenta i daty|Підтвердьте дані контрагента й дати")
             if not self.parent().demo and self.party.currentData():
                 assigned=next((r["txt_id"] for r in self.data["ids"] if r["contractor_id"]==self.party.currentData()),None)
                 require(assigned,"ambiguous_id")

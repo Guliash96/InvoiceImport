@@ -90,7 +90,7 @@ def _record(session,row):
         require(isinstance(value,str),"missing_"+field)
         iso=value+"-01" if field=="vatPeriod" else value
         require(date.fromisoformat(iso).isoformat()==iso,"date")
-    require(doc.get("payment")=="transfer","payment")
+    doc = dict(doc, payment="transfer")  # Uniform settlement mode for TXT.
     require(dates["vatPeriod"]==dates["issue"][:7],"vat_period")
     from .validate import vat_rate
     require(all(vat_rate(g["rate"]) in ("23","8","5","0","ZW") for g in doc["vatGroups"]),"unsupported_vat")
