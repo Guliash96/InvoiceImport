@@ -2,14 +2,54 @@
 import re
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 
-from .domain import require
+from .domain import clean_text, require
 
 MONEY = ("net", "vat", "gross")
+
+
+def normalize_number(value, currency=None):
+    """Parse printed numbers without guessing the magnitude of a single separator."""
+    if not isinstance(value, str):
+        return value
+    text = clean_text(value).strip().replace("−", "-").replace("’", "'")
+    units = {"ZŁ": "PLN", "ZL": "PLN", "€": "EUR", "£": "GBP", "₴": "UAH"}
+    unit = r"(?:[A-Za-z]{3}|[Zz][ŁłLl]|€|£|₴)"
+    wrapped = text.startswith("(") and text.endswith(")")
+    if wrapped:
+        text = text[1:-1].strip()
+        if any(c in text for c in "()-"):
+            return value
+    match = re.fullmatch(rf"({unit})? *(\(? *-? *[0-9][0-9.,' ]*? *-? *\)?) *({unit})?", text)
+    if not match or (match[1] and match[3]):
+        return value
+    label = (match[1] or match[3] or "").upper()
+    if label and (not currency or units.get(label, label) != currency):
+        return value
+    raw = match[2].strip()
+    if raw.startswith("(") != raw.endswith(")") or raw.count("-") + raw.count("(") > 1:
+        return value
+    sign = "-" if wrapped or "-" in raw or "(" in raw else ""
+    raw = raw.strip("()- ")
+    # A single comma/dot followed by three digits can represent thousands.
+    if re.fullmatch(r"[1-9][0-9]{0,2}[.,][0-9]{3}", raw):
+        return value
+    for sep in (".", ",", " ", "'"):
+        decimal = "," if sep == "." else r"\." if sep == "," else "[.,]"
+        m = re.fullmatch(rf"([0-9]{{1,3}}(?:{re.escape(sep)}[0-9]{{3}})+)(?:{decimal}([0-9]{{1,8}}))?", raw)
+        if m:
+            raw = m[1].replace(sep, "") + ("." + m[2] if m[2] else "")
+            break
+    raw = raw.replace(",", ".")
+    if not re.fullmatch(r"[0-9]{1,18}(?:\.[0-9]{1,8})?", raw):
+        return value
+    return sign + raw
 
 
 def amount(value):
     if not isinstance(value, str) or not re.fullmatch(r"-?\d{1,18}(?:\.\d{1,8})?", value, re.ASCII):
         raise ValueError
+    if re.fullmatch(r"-?[1-9][0-9]{0,2}\.[0-9]{3}", value):
+        raise ValueError("ambiguous_amount")
     return Decimal(value)
 
 
@@ -33,15 +73,15 @@ def vat_matches(values,rate):
 def vat_rate(value):
     """Canonical rate for the domestic invoice summary. Keep 0, ZW and NP distinct."""
     require(isinstance(value, str), "rate")
-    rate = " ".join(value.upper().split())
+    rate = " ".join(value.upper().split()).removesuffix("%").strip()
     combined = re.fullmatch(r"(23|8)\s*%?\s*LUB\s*(22|7)\s*%?", rate)
     if combined and combined.groups() in (("23", "22"), ("8", "7")):
         return combined[1]
-    if rate in ("ZWOLNIONE OD PODATKU", "ZWOLNIONE", "ZW."):
+    if rate in ("ZWOLNIONE OD PODATKU", "ZWOLNIONE", "ZW.", "ZWOLNIONY", "ZWOLNIONA", "ZWOLNIENIE Z VAT", "ZWOLNIONE Z VAT", "ZWOLNIONY Z VAT", "EXEMPT", "VAT EXEMPT"):
         return "ZW"
-    if rate in ("N.P.", "NP.", "NIE PODLEGA", "NIE PODLEGA OPODATKOWANIU"):
+    if rate in ("N.P.", "NP.", "N.P", "N P", "NIE PODLEGA VAT", "NIE PODLEGA OPODATKOWANIU VAT", "NIE PODLEGA", "NIE PODLEGA OPODATKOWANIU"):
         return "NP"
-    return rate.removesuffix("%").strip()
+    return "0" if rate in ("ZERO", "ZEROWA", "STAWKA ZEROWA") else rate
 
 
 def breakdown(rows, currency):

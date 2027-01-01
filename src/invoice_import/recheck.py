@@ -4,8 +4,8 @@ import json
 import re
 
 from . import gemini, intake
-from .domain import nip, require
-from .validate import amount
+from .domain import clean_text, identifier, nip, require
+from .validate import amount, normalize_number
 
 LABELS = {
     "issue": r"\b(?:dnia|data wystawienia(?: faktury)?|issue date)\s*:?\s*$",
@@ -20,7 +20,7 @@ LABELS = {
 
 
 def normalized(field, value):
-    require(isinstance(value, str) and 0 < len(value.strip()) <= 128 and value.isprintable())
+    require(isinstance(value, str) and 0 < len(value.strip()) <= 128 and clean_text(value).isprintable())
     value = value.strip()
     if field == "number":
         return compact_number(value)
@@ -29,14 +29,14 @@ def normalized(field, value):
     if field in ("seller", "buyer"):
         return nip(value)
     if field in ("net", "vat", "gross"):
-        return amount(value.replace(",", "."))
+        return amount(normalize_number(value))
     if field == "currency" and value.upper() in ("ZŁ", "ZL"):
         return "PLN"
     return value.upper()
 
 
 def compact_number(value):
-    return re.sub(r"\s*([/-])\s*",r"\1",value.strip()).upper()
+    return identifier(value).upper()
 
 
 PAYMENT_LABEL = re.compile(r"\b(?:termin p[łl]atno[śs]ci|payment (?:due )?date|due date)\b",re.I)
@@ -77,7 +77,7 @@ def page_dates(lines, page):
         if rect.get_area()*(300/72)**2<8000000:
             text=intake.tesseract(page.get_pixmap(clip=rect,dpi=300,colorspace=intake.pdf.csGRAY).tobytes("png"))
             dates.update(intake.issue_iso(s) for s in re.findall(
-                r"(?:data wystawienia|issue date)\s*:?\s*(\d{4}[./-]\d\d[./-]\d\d|\d\d[./-]\d\d[./-]\d{4})",text,re.I))
+                intake.ISSUE_DATE,text,re.I))
     return dates or header
 
 
@@ -114,7 +114,29 @@ def prepare_items(fields):
         fields["items"]=rows
 
 
-def check_issue(data, result):
+# Only an explicitly labelled delivery date or the end of a labelled period.
+OPERATION = re.compile(
+    r"\b(?:data dokonania lub zakończenia dostawy towarów lub wykonania usługi"
+    r"|data zakończenia dostawy/usługi|data sprzedaży|date of supply)\s*:?\s*"
+    r"(?:od\s+(" + intake.DATE_TEXT + r")\s+do\s+)?(" + intake.DATE_TEXT + r")\b", re.I)
+
+
+def read_ocr(data, request):
+    """Overlap OCR with locate, retaining TSV only within this invoice."""
+    pages = {}
+    try:
+        with intake.pdf.open(stream=data, filetype="pdf") as src:
+            for n, page in enumerate(src, 1):
+                if request.done():
+                    break
+                pages[n] = intake.tesseract(intake.image(page), tsv=True)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        # The regular evidence check will handle the missing page conservatively.
+        pass
+    return pages
+
+
+def check_issue(data, result, *, pages=None):
     """Compare explicitly labelled issue dates without another model call."""
     if result["status"] != "ok":
         return result
@@ -123,13 +145,14 @@ def check_issue(data, result):
     prepare_items(fields)
     dates = set()
     labelled = set()
+    operations = set()
     ambiguous = False
     printed_ids=set()
     evidence = {k:[] for k in LABELS}
     try:
         with intake.pdf.open(stream=data, filetype="pdf") as src:
             for n,page in enumerate(src,1):
-                tsv = intake.tesseract(intake.image(page),tsv=True)
+                tsv = pages.pop(n) if pages and n in pages else intake.tesseract(intake.image(page),tsv=True)
                 if "idPages" in result:
                     from .regions import ocr_ids
                     result["idPages"][n]=ocr_ids(tsv)
@@ -150,26 +173,44 @@ def check_issue(data, result):
                         lines.setdefault(tuple(cells[1:5]),[]).append(cells[11])
                 text_lines=[" ".join(words) for words in lines.values()]
                 for line in text_lines:
-                    for value in re.findall(r"(?<!\d)\d(?:[ -]?\d){9}(?!\d)",line):
+                    for value in re.findall(r"(?<!\d)\d(?:[ .-]?\d){9}(?!\d)",line):
                         try:
                             printed_ids.add(nip(value))
                         except ValueError:
                             pass
                 if any(re.search(r"\bduplikat\b",s,re.I) for s in text_lines):
                     fields["duplicateMark"]=True
-                if n==1 and not dates:
-                    dates.update(page_dates(text_lines,page))
+
                 # A header date or a bare "dnia" can corroborate Gemini, never replace it.
                 text = "\n".join(text_lines)
+                # In a two-column KSeF header the currency label can interrupt a wrapped period.
+                header = re.sub(r"\bkod waluty\s*:\s*[A-Z]{3}\b", "", " ".join(text_lines), flags=re.I)
+                header = " ".join(header.split())
+                # The generic KSeF list of legal alternatives alone is not evidence.
+                if re.search(r"\bzwolnienie (?:podmiotowe|ze względu na nieprzekroczenie limitu obrotu)"
+                             r"(?: zg\.? z| zgodnie z| na podstawie)? \(?art\.? 113 ust\.? (?:1|9)\b", header, re.I):
+                    fields["ocrTurnoverExemption"] = True
+                for first, last in OPERATION.findall(header):
+                    try:
+                        end = intake.issue_iso(last)
+                        operations.add(end if not first or intake.issue_iso(first) <= end else None)
+                    except ValueError:
+                        operations.add(None)
                 row = intake.fields(text)
                 if row.get("issue"):
                     dates.add(row["issue"])
                     labelled.add(row["issue"])
+                elif n == 1 and not dates:
+                    dates.update(page_dates(text_lines, page))
                 if {"invalid_date","multiple_issue"} & set(row["issues"]):
                     ambiguous=True
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
         ambiguous=True
     review=[]
+    if (not ambiguous and not fields.get("operation") and len(operations) == 1
+            and None not in operations and fields.get("kind") == "invoice"):
+        fields["operation"] = next(iter(operations))
+        fields["ocrOperation"] = True
     if fields.get("duplicateMark"):
         review.append("duplicate_candidate")
     for field,hits in evidence.items():
@@ -215,7 +256,7 @@ def locate(tsv):
     for words in lines.values():
         for i, (token, x, y, right, bottom) in enumerate(words):
             prefix = " ".join(w[0] for w in words[:i]).lower()
-            if token.upper() in ("PLN", "ZŁ", "ZL", "EUR", "USD") and re.match(r"^(?:netto|vat|brutto|razem do zapłaty)\b", prefix):
+            if token.upper() in ("PLN", "ZŁ", "ZL", "EUR", "USD") and re.match(r"^(?:netto|vat|brutto)\b", prefix):
                 matches["currency"].append((normalized("currency", token), (x, y, right, bottom)))
             for field, pattern in LABELS.items():
                 if not re.search(pattern, prefix) or token in (":", "-") or (field == "vat" and token.endswith("%")):
@@ -225,6 +266,14 @@ def locate(tsv):
                     continue
                 if field=="currency" and not re.fullmatch(r"[A-Z]{3}|ZŁ|ZL",token.upper()):
                     continue
+                if field in ("net", "vat", "gross"):
+                    # A split thousands group is a single amount. Never use a partial prefix.
+                    tail = " ".join(w[0] for w in words[i:])
+                    printed = re.fullmatch(r"(.+?)(?: +(?:[A-Za-z]{3}|ZŁ|ZL|€|£|₴))?", tail, re.I)
+                    if not printed:
+                        continue
+                    token = printed[1]
+                    right = words[-1][3]
                 if field=="number":
                     tail=" ".join(w[0] for w in words[i:])
                     m=re.match(r"[^\s/]+(?:\s*/\s*[^\s/]+)*",tail)

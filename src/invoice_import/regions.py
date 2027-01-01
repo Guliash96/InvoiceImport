@@ -57,9 +57,9 @@ def ocr_ids(tsv):
                 embedded=re.fullmatch(r"[^0-9]{1,12}([0-9]{10})",part)
                 if embedded and not value:
                     part=embedded[1]
-                if not re.fullmatch(r"[0-9-]+",part):
+                if not re.fullmatch(r"[0-9]+(?:[.-][0-9]+)*-?",part):
                     break
-                value+=part.replace("-","")
+                value+=part.replace("-","").replace(".","")
                 if len(value)>=10:
                     try:
                         ids.append((nip(value),(x,y,word[3],word[4])))

@@ -71,6 +71,15 @@ def directory(path, owner, wanted):
 
 # Descriptions refine broad model categories for this reference preview only.
 KEYWORDS = (
+    # Existing F2 purchase classes. Resolve each line separately against the firm's plan.
+    (r"\b(?:reklam(?:a|y|ę|owe|owa|owych)|tworzenie reklam|pakiet promowań|ogłoszenie na)\b", "advert"),
+    (r"\b(?:internet biznes|stałe ip publiczne|dostęp do internetu)\b", "internet"),
+    (r"\b(?:energia elektryczna|energii elektrycznej)\b", "electric"),
+    (r"\b(?:paliwo gazowe|gazu ziemnego)\b", "gas"),
+    (r"\bus[łl]?ugi ksi[ęe]gowe\b", "books"),
+    (r"\babonament monitorowania\b", "monitor"),
+    (r"\bodczyt danych z (?:tachografu|karty kierowcy)\b", "tachograph"),
+    (r"\b(?:czynsz|wynajem|najem) (?:lokalu|nieruchomości|pomieszczenia)\b", "rent"),
     (r"leasing", "leasing"),
     (r"(?:serwis|napraw|remont).*(?:samoch|przyczep|pojazd|ciągnik)", "repairs"),
     (r"przepływomierz|części zapasowe|filtr (?:oleju|powietrza)", "parts"),

@@ -1,5 +1,7 @@
 # Ядро P2
 
+01.01.2027 · Вхід Gemini й OCR приводиться до спільного формату в [validate](validate.py), [domain](domain.py) та [intake](intake.py). [recheck](recheck.py) розрізняє дату виставлення й дату операції. [quick](quick.py) повторно звіряє ключ дубля, суми, сторони й джерела. [shared](shared.py) перевіряє рахунки, картки й пробний TXT у пам’яті. [Результати v7](../../docs/BENCHMARK.md).
+
 01.01.2027 · Gemini 3.8 Flash, LOW. Робоча модель задається через Supabase. Локальний benchmark і management підтримують 3.8.
 
 1.1.5 · intake.ISSUE_DATE враховує підпис KSeF. recheck.check_issue позначає ocrOnly для єдиної явно підписаної дати, коли модель пропустила дату. quick.merge перевіряє попередні читання перед прийняттям. Дедлайн платежу не є датою виставлення.

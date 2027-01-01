@@ -12,6 +12,30 @@ PA PE PF PG PH PK PM PN PR PS PW PY QA RE RS RU RW SA SB SC SD SG SH SJ SL SM SN
 TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW""".split())
 
 
+def exemption_note(text, doc):
+    """Only a standalone exemption note consistent with a reconciled ZW summary."""
+    from .validate import reconcile, vat_rate
+    note = re.sub(r"[.,()§]+", " ", text.casefold())
+    note = " ".join(note.split())
+    article = (r"(?:(?:zwolnienie|zwolniony|zwolniona|zwolnione)"
+               r"(?: podmiotowe| z vat| od podatku| ze względu na nieprzekroczenie limitu obrotu)? "
+               r"(?:(?:zg|zgodnie) z |na podstawie )?)?"
+               r"art 113(?: ust (?:1(?: i 9)?|9))?(?: ustawy o vat)?")
+    # Real-estate keywords alone are not a cross-border indicator on a domestic
+    # exempt invoice with an independently printed, explicit turnover exemption.
+    rental = (doc.get("ocrTurnoverExemption") is True
+              and re.fullmatch(r"(?:wy)?najem (?:lokalu(?: użytkowego)?|pomieszczenia|biura)", note)
+              and any(note in " ".join(item.get("description", "").casefold().split())
+                      for item in doc.get("items") or [] if isinstance(item, dict)))
+    if not rental and vat_rate(text) != "ZW" and not re.fullmatch(article, note):
+        return False
+    try:
+        reconcile(doc)
+        return all(vat_rate(g["rate"]) == "ZW" for g in doc["vatGroups"])
+    except (ValueError, KeyError, TypeError, ArithmeticError):
+        return False
+
+
 def signals(doc, direction):
     issues = []
     extended = doc.get("tradeRead")
@@ -51,9 +75,10 @@ def signals(doc, direction):
     if extended and not doc.get("vatGroups"):
         issues.append("missing_groups")
     kinds = {r.get("supply") for r in rows if isinstance(r, dict)} if isinstance(rows, list) else set()
-    if doc.get("exception"):
-        issues.append("special_service")
     domestic=all(country=="PL" for country in countries.values()) and doc.get("currency")=="PLN"
+    exception = " ".join((doc.get("exception") or "").casefold().split())
+    if exception and not (domestic and exemption_note(exception, doc)):
+        issues.append("special_service")
     if not domestic and (extended or "foreign_party" in issues or any(kinds)):
         if not kinds or kinds - {"goods", "service", "mixed"}:
             issues.append("unknown_supply")

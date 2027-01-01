@@ -19,7 +19,7 @@ COST = {"rent": ("403-10", "najem"), "tachograph": ("403-7", "remont samochod"),
         "lease": ("403-15", "leasing"), "advert": ("403-", "reklam"),
         "internet": ("403-", "telekomunik"), "energy": ("402-", "energ"),
         "electric": ("402-", "energ"), "gas": ("402-", "ogrzewanie gazowe"),
-        "books": ("403-", "księgow"), "monitor": ("403-", "pozosta")}
+        "books": ("403-", "ksiegow"), "monitor": ("403-", "pozosta")}
 
 
 def state(row):
@@ -43,6 +43,20 @@ def tax_of(entry):
         return nip(entry["nip"])
     except ValueError:
         return None
+
+
+def card_key(field, value):
+    """Compare formatting only, retaining the registered spelling and all unit separators."""
+    text = " ".join(value.casefold().split())
+    if field == "name":
+        text = re.sub(r"\bspółka z ograniczoną odpowiedzialnością\b", "sp. z o.o.", text)
+        text = re.sub(r"\bspółka komandytowa\b", "sp.k.", text)
+        return fk_cards._name(text)
+    if field == "street":
+        text = re.sub(r"^(?:ul\.\s*|(?:ul|ulica)\s+)", "", text)
+    if field == "postalCode" and re.fullmatch(r"\d{2}-?\d{3}", text):
+        return text.replace("-", "")
+    return text
 
 
 def compatible(entry,card):
@@ -97,7 +111,7 @@ def automatic_choice(firm,snapshot,row):
         for k,value in prior.items():
             if not tax and value:
                 require(card[k],"incomplete_card")
-            if card[k] and value and fk_cards._name(card[k])==fk_cards._name(value):
+            if card[k] and value and card_key(k, card[k]) == card_key(k, value):
                 card[k]=value
             elif not card[k]:
                 card[k]=value
@@ -108,13 +122,25 @@ def automatic_choice(firm,snapshot,row):
         require(len(assigned)==1,"ambiguous_id")
         choice["txtId"]=str(assigned[0]["txt_id"])
     if not sale and not f.get("split"):
-        codes={suggest(snapshot["accounts"],route,dict(f,items=[item]))[0]["account"] for item in f["items"]}
-        require(len(codes)==1,"ambiguous_account")
-    choice["split"]=suggest(snapshot["accounts"],route,f)
+        choice["split"] = suggest(snapshot["accounts"], route, f, automatic=True)
+    else:
+        choice["split"] = suggest(snapshot["accounts"], route, f)
     return approval(firm,snapshot["accounts"],snapshot["cards"],row,choice)
 
 
-def suggest(accounts, route, f):
+def utility_charge(description, utility):
+    """Match tariff components, excluding unrelated services on a bundled bill."""
+    label = re.sub(r"^(?:ppe\s*)?[0-9]{10,24}\s+", "", description.casefold())
+    if re.fullmatch(r"(?:opłata )?dystrybucyjna (?:stała|zmienna)|opłata handlowa(?: - e[- ]?faktura)?", label):
+        return True
+    if utility != "electric":
+        return False
+    return bool(re.fullmatch(
+        r"opłata (?:oze|jakościowa|kogeneracyjna|abonamentowa|(?:stała|zmienna) sieciowa"
+        r"|mocowa(?: [<>≤≥=]+ \d+ kwh)?)(?: (?:poza)?szczytowa| całodobowa)?", label))
+
+
+def suggest(accounts, route, f, *, automatic=False):
     """Suggest a leaf for manual review or strict automatic preflight."""
     if f.get("split"):
         return deepcopy(f["split"])
@@ -124,17 +150,34 @@ def suggest(accounts, route, f):
     else:
         items = []
         categories = {}
-        for item in f.get("items") or []:
-            category = next((k for pattern,k in reference.KEYWORDS
-                             if re.search(pattern,item.get("description",""),re.I)),item.get("category"))
+        descriptions = [" ".join(r.get("description", "").split()) for r in f.get("items") or []]
+        utilities = {k for pattern, k in reference.KEYWORDS if k in ("gas", "electric")
+                     and any(re.search(pattern, desc, re.I) for desc in descriptions)}
+        leaves = usable(accounts)
+        for item, description in zip(f.get("items") or [], descriptions):
+            detected = {k for pattern, k in reference.KEYWORDS if re.search(pattern, description, re.I)}
+            require(len(detected) <= 1, "ambiguous_account")
+            category = next(iter(detected), item.get("category"))
+            # A utility's distribution charges follow the sole explicitly named utility.
+            if (not detected and len(utilities) == 1 and category in ("services", "energy", "other")
+                    and utility_charge(description, next(iter(utilities)))):
+                category = next(iter(utilities))
             items.append(dict(item,category=category))
             prefix,term = COST.get(category, ("",reference.TITLES.get(category)))
-            if term:
-                categories[category] = [code for code,a in usable(accounts).items()
+            if term and category not in categories:
+                categories[category] = [code for code,a in leaves.items()
                     if not a.get("directory") and code.startswith(("3","4","5"))
                     and (code.startswith(prefix) if not prefix or prefix.endswith("-") else code == prefix)
-                    and term in reference.title(a["name"])]
+                    and term in reference.title(a["name"]).replace("księgow", "ksiegow")]
         require(items, "missing_account")
+        if automatic:
+            resolved = []
+            for item in items:
+                options = categories.get(item["category"], [])
+                require(options, "missing_account")
+                require(len(options) == 1, "ambiguous_account")
+                resolved.append(options[0])
+            require(len(set(resolved)) == 1, "ambiguous_account")
         policy = dict(basis="net",categories=categories)
         code = rules._allocate(dict(f,items=items),policy,None)[0][0]
     return [dict(account=code,amount=f["net"])]

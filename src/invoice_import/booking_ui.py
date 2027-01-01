@@ -198,7 +198,7 @@ class Edit(W.QDialog):
         for r in [f,*f["items"],*f["vatGroups"],*f["split"]]:
             for key in ("net","gross","vat","amount","quantity","unitPrice"):
                 if key in r:
-                    r[key] = gemini.normalize_number(r[key])
+                    r[key] = gemini.normalize_number(r[key], f.get("currency") if key != "quantity" else None)
         self.result_row = dict(fields=f,digest=self.row["digest"],checked=self.check.isChecked(),
                                reason=self.reason.text().strip(),decision=self.decision.currentData())
         try:
@@ -366,7 +366,7 @@ class Booking(W.QDialog):
         try:
             require(self.party.currentIndex()>=0 and self.party.currentText()==self.party.itemText(self.party.currentIndex()),"card_conflict")
             split = [dict(account=self.split.cellWidget(i,0).currentText().split(" ")[0],
-                          amount=gemini.normalize_number(self.split.item(i,1).text().strip()))
+                          amount=gemini.normalize_number(self.split.item(i,1).text().strip(), "PLN"))
                      for i in range(self.split.rowCount())]
             choice = dict(party=self.party.currentData(),card={k:e.text().strip() for k,e in self.edits.items()},
                           payment="transfer",confirmed=self.confirm.isChecked(),split=split,

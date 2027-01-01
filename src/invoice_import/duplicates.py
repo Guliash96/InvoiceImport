@@ -2,7 +2,7 @@
 from datetime import date
 from itertools import combinations
 
-from .domain import nip, require
+from .domain import identifier, ksef_key, nip, require
 from .validate import amount as parse_amount
 
 
@@ -34,11 +34,11 @@ def signature(doc):
     parties = tuple(identity(doc.get(role) or {}) for role in ("seller", "buyer"))
     names = tuple(" ".join((p.get("personName") or p.get("name") or "").casefold().split())
                   for p in (doc.get("seller") or {}, doc.get("buyer") or {}))
-    ksef = (doc.get("ksefId") or "").strip() if doc.get("ksefVerified", True) is True else ""
+    ksef = ksef_key(doc.get("ksefId")) if doc.get("ksefVerified", True) is True else ""
     details = {role + "." + k: v for role in ("seller", "buyer")
                for k, v in (doc.get(role) or {}).items()
                if k in ("name", "personName", "street", "city", "house", "postalCode", "unit", "country")}
-    return dict(details=details, parties=parties, names=names, number=(doc.get("number") or "").strip(),
+    return dict(details=details, parties=parties, names=names, number=identifier(doc.get("number") or "").upper(),
                 year=year, ksef=ksef, kind=doc["kind"],
                 original=doc.get("originalRef"), dates=doc.get("dates"),
                 currency=doc.get("currency"), amounts=amounts,

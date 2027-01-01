@@ -6,7 +6,7 @@ import json
 import pymupdf as pdf
 
 from . import storage
-from .domain import require
+from .domain import clean_text, identifier, require
 
 LIMIT = 6 * 1024**2
 
@@ -24,7 +24,7 @@ def parse(candidate, count):
                 and pages == list(range(cursor, cursor+len(pages))), "pagination")
         for key in ("number", "issue", "seller", "buyer"):
             value = row.get(key)
-            require(isinstance(value, str) and len(value)<=256 and value.isprintable(), "pagination")
+            require(isinstance(value, str) and len(value)<=256 and clean_text(value).isprintable(), "pagination")
         cursor += len(pages)
     require(cursor == count+1, "pagination")
     return rows
@@ -112,7 +112,7 @@ def confirm(row, hint, pages):
         row["source"].append("pagination" if hint["status"] == "incomplete" else "unsupported_kind")
         return
     explicit = any(p.get("part") and p["part"] != [n, len(pages)] for n,p in enumerate(pages,1))
-    numbers = {p["number"] for p in pages if p.get("number")}
+    numbers = {identifier(p["number"]).upper() for p in pages if p.get("number")}
     if not explicit and len(numbers)<=1 and (len(pages)>1 or "multiple_documents" not in row["source"]):
         row["source"] = [s for s in row["source"] if s not in ("multiple_documents","pagination")]
     if explicit or len(numbers)>1:

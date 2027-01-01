@@ -7,7 +7,7 @@ import re
 import time
 
 from . import fk_cards, reference
-from .domain import nip, require
+from .domain import identifier, ksef_key, nip, require
 
 HOST = "mpuoqbsittklnsxnyfmb.supabase.co"
 PUBLIC_KEY = "sb_publishable_1S1XnJWxezrcZNMh03QU_A_Z2ZaN_jz"
@@ -198,7 +198,8 @@ class Client:
                 and fields.get("number") and fields.get("issue","")[:4]==str(company["year"]),"company")
         require((fields["seller"]==company["nip"]) != (fields.get("buyer")==company["nip"]), "company")
         require(fields.get("kind")!="proforma","local_only")
-        fields["ksef"] = fields.get("ksef","").strip().upper()
+        fields["number"] = identifier(fields["number"])
+        fields["ksef"] = ksef_key(fields.get("ksef"))
         require(not fields["ksef"] or re.fullmatch(r"[A-Z0-9]{10}-[0-9]{8}-[A-Z0-9]{12}-[A-Z0-9]{2}",fields["ksef"]), "ksef")
         return dict(fields=fields,checked=row["checked"],reason=row["reason"],decision=row["decision"])
 

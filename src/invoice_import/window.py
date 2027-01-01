@@ -621,12 +621,12 @@ class Window(W.QMainWindow):
             fields[key] = [{k:(t.item(i,j).text().strip() if t.item(i,j) else "")
                             for j,k in enumerate(TABLES[key])} for i in range(t.rowCount())]
         for key in ("net","vat","gross"):
-            fields[key] = gemini.normalize_number(fields[key])
+            fields[key] = gemini.normalize_number(fields[key], fields.get("currency"))
         for table in TABLES:
             for row in fields[table]:
                 for key in ("net","vat","gross","quantity","unitPrice","amount"):
                     if key in row:
-                        row[key] = gemini.normalize_number(row[key])
+                        row[key] = gemini.normalize_number(row[key], fields.get("currency") if key != "quantity" else None)
         return fields
 
     def save(self,action="edit"):

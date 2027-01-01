@@ -12,7 +12,7 @@ import pymupdf as pdf
 
 from . import gemini, intake, rules, reference, checks, trade, duplicates, fk_cards
 from .validate import totals
-from .domain import nip, require, year_bounds
+from .domain import identifier, nip, require, year_bounds
 
 
 def invoice_pdf(source, pages):
@@ -139,7 +139,7 @@ class Review:
         doc = deepcopy(self.context.get("documents", {}).get(row["digest"], {}))
         for role in ("seller", "buyer"):
             doc.setdefault(role, {}).update(role=role, nip=f.get(role))
-        for field in ("number", "kind", "currency", "net", "vat", "gross", "items", "vatGroups", "ocrPrintedVat"):
+        for field in ("number", "kind", "currency", "net", "vat", "gross", "items", "vatGroups", "ocrPrintedVat", "ocrTurnoverExemption"):
             if field in f:
                 if field in ("items","vatGroups"):
                     prior = doc.get(field,[])
@@ -209,7 +209,7 @@ class Review:
                         problems.append("foreign_firm")
                 if not values["issue"].startswith(self.year+"-"):
                     problems.append("outside_year")
-                key = seller, values["issue"][:4], " ".join(values["number"].upper().split())
+                key = seller, values["issue"][:4], identifier(values["number"]).upper()
                 if key in seen:
                     problems.append("duplicate_candidate")
                 if row["decision"] not in ("exclude", "duplicate"):

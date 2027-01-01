@@ -5,13 +5,14 @@ from pathlib import Path
 import re
 from tempfile import mkdtemp
 from . import gemini, intake, storage, segment
-from .domain import nip, require
+from .domain import identifier, ksef_key, nip, require
 from .review import Review
+from .validate import amount
 
 
 def identity(fields):
     try:
-        number = " ".join(fields["number"].upper().split())
+        number = identifier(fields["number"]).upper()
         if number and fields["issue"]:
             return nip(fields["seller"]),fields["issue"][:4],number
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -51,13 +52,13 @@ def match_rows(session,known):
     by_hash = {r["digest"]:r for r in known}
     keys = {identity(dict(seller=r["seller_nip"],issue=r["issued"],number=r["number"])) for r in known}
     by_key = {identity(dict(seller=r["seller_nip"],issue=r["issued"],number=r["number"])):r for r in known}
-    codes = {(r.get("ksef") or "").upper() for r in known if r.get("ksef")}
+    codes = {ksef_key(r.get("ksef")) for r in known if r.get("ksef")}
     seen = set()
     result = {}
     for i,r in enumerate(session.rows):
         f = r["fields"]
         key = identity(f)
-        code = f.get("ksef","").upper()
+        code = ksef_key(f.get("ksef"))
         if "foreign_firm" in r["source"] or storage.foreign(f,session.owner):
             result[i] = "foreign_firm"
         elif f.get("kind")=="proforma":
@@ -70,7 +71,11 @@ def match_rows(session,known):
             result[i] = "file_created" if by_hash[r["digest"]]["batch_id"] else "registered"
         elif key and key in by_key and by_key[key].get("gross"):
             # Same invoice from another file: the database is the authority.
-            same = (by_key[key]["issued"],by_key[key]["gross"]) == (f.get("issue"),f.get("gross"))
+            try:
+                same = (by_key[key]["issued"] == f.get("issue")
+                        and amount(by_key[key]["gross"]) == amount(f.get("gross")))
+            except ValueError:
+                same = False
             result[i] = ("file_created" if by_key[key]["batch_id"] else "registered") if same else "version_conflict"
         elif (key and key in keys) or r["digest"] in seen or code in codes:
             result[i] = "duplicate_candidate"
@@ -161,7 +166,18 @@ def can_auto_accept(session, i, fields, *, issue_check=None, matches=None):
     if "foreign_firm" in row.get("source", ()) or storage.foreign(fields, session.owner):
         return False, ["foreign_firm"]
     reasons = []
-    if set(row.get("source",())) & {"multiple_documents","pagination","conflict_number","crop","unsupported_kind","conflict_seller","conflict_buyer","conflict_issue"}:
+    source = set(row.get("source", ()))
+    issued_date = fields.get("issue")
+    if (issue_check and issue_check.get("confirmed") and not issue_check.get("ocrOnly")
+            and not issue_check.get("ambiguous") and issue_check.get("local") == [issued_date]):
+        try:
+            if intake.issue_iso(issue_check.get("model") or "") == issued_date:
+                source.discard("conflict_issue")
+        except ValueError:
+            pass
+    if source & {"conflict_ksef", "multiple_ksef"}:
+        reasons.append("ksef")
+    if source & {"multiple_documents","pagination","conflict_number","crop","unsupported_kind","conflict_seller","conflict_buyer","conflict_issue"}:
         reasons.append("pagination")
     if not issue_check or not issue_check.get("confirmed"):
         reasons.append("issue")
@@ -179,7 +195,7 @@ def can_auto_accept(session, i, fields, *, issue_check=None, matches=None):
             require(date.fromisoformat(issued).isoformat() == issued)
         except ValueError:
             reasons.append("invalid_date")
-    ksef = (fields.get("ksef") or "").strip().upper()
+    ksef = ksef_key(fields.get("ksef"))
     if ksef and not re.fullmatch(r"[A-Z0-9]{10}-[0-9]{8}-[A-Z0-9]{12}-[A-Z0-9]{2}", ksef):
         reasons.append("ksef")
     try:
@@ -317,6 +333,8 @@ def recognize(session, indices, progress=None, *, auto_sync=False):
             return finish(str(exc) if isinstance(exc, ValueError) else "no_pdf")
         if not result.get("fields") or (result["status"] != "ok" and not result.get("issueCheck")):
             if result["status"] in ("review","size","too_long","incomplete"):
+                session.check_errors = getattr(session, "check_errors", {})
+                session.check_errors[i] = [result.get("reason", result["status"])]
                 stats["anomalies"]+=1
                 done+=1
                 continue
@@ -371,7 +389,7 @@ def merge(row,result):
                 if key != "due":
                     f.setdefault("ocrReview", []).append(key)
     if f.get("number"):
-        f["number"]=re.sub(r"\s*/\s*", "/", f["number"].strip())
+        f["number"]=identifier(f["number"])
     check = result.get("issueCheck")
     prior = row["fields"]
     if check and check.get("ocrOnly"):

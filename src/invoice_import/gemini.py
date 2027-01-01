@@ -8,9 +8,10 @@ from pathlib import Path
 import re
 import sqlite3
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 
-from .domain import nip, require
-from .validate import totals
+from .domain import clean_text, identifier, ksef_key, nip, require
+from .validate import normalize_number, totals
 
 MODEL = "gemini-3.8-flash"
 FIELDS = ("number", "seller", "buyer", "issue", "net", "vat", "gross", "currency")
@@ -66,15 +67,6 @@ def details_schema():
     return {"type": "OBJECT", "properties": fields, "required": list(fields)}
 
 
-def normalize_number(value):
-    # Polish thousands separators, only when grouping and decimal places are unambiguous.
-    if isinstance(value,str) and re.fullmatch(r"-?[0-9]{1,3}(?:[ ][0-9]{3})+[.,][0-9]{2}",value):
-        value=value.replace(" ","")
-    if isinstance(value,str) and re.fullmatch(r"-?[0-9]{1,18},[0-9]{1,8}",value):
-        return value.replace(",",".")
-    return value
-
-
 def parse_details(text, *, legacy=True):
     obj = json.loads(text, object_pairs_hook=_unique)
     require(isinstance(obj, dict), "schema")
@@ -87,10 +79,27 @@ def parse_details(text, *, legacy=True):
     if "kind" in obj:
         require(obj["kind"] in ("invoice","advance","correction","proforma","other",""),"kind")
     require((extended or legacy) and set(obj) == {*keys, "items", "vatGroups"}, "schema")
+    for k in keys:
+        if isinstance(obj[k], str):
+            obj[k] = clean_text(obj[k]).strip()
     require(all(isinstance(obj[k], str) and len(obj[k]) <= 256 and obj[k].isprintable()
                 for k in keys), "fields")
-    for k in ("net","vat","gross"):
-        obj[k] = normalize_number(obj[k])
+    for k in ("currency", "sellerCountry", "buyerCountry"):
+        if k in obj:
+            obj[k] = obj[k].upper()
+    if obj["currency"] in ("ZŁ", "ZL"):
+        obj["currency"] = "PLN"
+    for role in ("seller", "buyer"):
+        try:
+            obj[role] = nip(obj[role])
+        except ValueError:
+            pass  # Keep invalid evidence for review.
+    obj["number"] = identifier(obj["number"])
+    if "ksef" in obj:
+        obj["ksef"] = ksef_key(obj["ksef"])
+    for k in ("net","vat","gross","advancePaid","balanceDue"):
+        if k in obj:
+            obj[k] = normalize_number(obj[k], obj["currency"])
     if not extended:
         parse(json.dumps({k: obj[k] for k in FIELDS}))
     else:
@@ -102,11 +111,14 @@ def parse_details(text, *, legacy=True):
         require(isinstance(rows, list) and (extended or rows) and len(rows) <= 500, key)
         for row in rows:
             require(isinstance(row, dict) and set(row) == set(columns) - (set() if extended else {"supply"}), key)
+            for k, v in row.items():
+                if isinstance(v, str):
+                    row[k] = clean_text(v).strip()
             require(all(isinstance(v, str) and len(v) <= 512 and (not v or v.isprintable())
                         for v in row.values()), key)
             for k in ("net","vat","gross","quantity","unitPrice"):
                 if k in row:
-                    row[k] = normalize_number(row[k])
+                    row[k] = normalize_number(row[k], obj["currency"] if k != "quantity" else None)
             if "rate" in row and isinstance(row["rate"], str):
                 row["rate"] = row["rate"].strip().removesuffix("%").strip()
             if key == "items":
@@ -125,22 +137,29 @@ def recognize_cloud(client,company,data,digest,*,source=None,reference=None):
     if len(data)>6*1024**2:
         return dict(status="size")
     try:
-        response=client.edge("locate",firm=company["id"],document=digest,
-                             pdf=base64.b64encode(data).decode("ascii"))
+        from .recheck import check_issue, read_ocr
+        # The worker does network I/O only. All PyMuPDF calls stay on the calling thread.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            request = pool.submit(client.edge, "locate", firm=company["id"], document=digest,
+                                  pdf=base64.b64encode(data).decode("ascii"))
+            pages = read_ocr(data, request)
+            response = request.result()
         parts=response["candidate"]["content"]["parts"]
         require(response["candidate"].get("finishReason")=="STOP","review")
         obj=json.loads("".join(p.get("text","") for p in parts if not p.get("thought")),object_pairs_hook=_unique)
         require(isinstance(obj,dict),"schema")
         regions=obj.pop("regions",[])
         fields=parse_details(json.dumps(obj),legacy=False)
-        from .recheck import check_issue
         from .regions import verify
-        result=check_issue(data,dict(status="ok",fields=fields,idPages={}))
+        result=check_issue(data,dict(status="ok",fields=fields,idPages={}), pages=pages)
         return verify(client,company,digest,source or data,regions,result,reference)
     except (OSError,http.client.HTTPException):
         return dict(status="uncertain")
     except (ValueError,TypeError,KeyError,IndexError,AttributeError) as exc:
-        return dict(status=str(exc) if str(exc) in ("role","model","limit","size","missing_key","login","uncertain","request") else "review")
+        status = str(exc) if str(exc) in ("role","model","limit","size","missing_key","login","uncertain","request") else "review"
+        reason = str(exc) if str(exc) in {"schema", "kind", "fields", "flags", "incomplete", "description",
+                                         "supply", "items", "vatGroups", "duplicate field"} else type(exc).__name__
+        return dict(status=status, reason=reason)
 
 
 def crop_payload(field, png):

@@ -59,6 +59,10 @@ def _allocate(doc, rules, split):
     require(categories and all(categories), "missing_category")
     winners = list(dict.fromkeys(categories))
     if len(winners) > 1:
+        # Multiple labels can map to the same unambiguous account without item prices.
+        mapped = [rules["categories"].get(k, []) for k in winners]
+        if all(isinstance(v, list) and len(v) == 1 and v == mapped[0] for v in mapped):
+            return [(mapped[0][0], amount(doc["net"]))]
         # Values can rank account suggestions, never supply a posting amount.
         totals = defaultdict(Decimal)
         for category, row in zip(categories, items):

@@ -10,7 +10,7 @@ import tempfile
 
 import pymupdf as pdf
 
-from .domain import nip, require
+from .domain import identifier, ksef_key, nip, require
 
 ROUTES = ("purchase", "sale", "correction", "proforma", "statement", "other",
           "duplicate", "review", "txt")
@@ -48,33 +48,47 @@ def tesseract(png, *, tsv=False, psm=6):
     return job.stdout.decode("utf-8")
 
 
-MONTHS_PL = "stycznia lutego marca kwietnia maja czerwca lipca sierpnia września października listopada grudnia".split()
-
-
-MONTHS_UA = "січ лют бер кві тра чер лип сер вер жов лис гру".split()
+MONTHS = {}
+for names in (
+    "stycznia lutego marca kwietnia maja czerwca lipca sierpnia września października listopada grudnia",
+    "styczeń luty marzec kwiecień maj czerwiec lipiec sierpień wrzesień październik listopad grudzień",
+    "sty lut mar kwi maj cze lip sie wrz paź lis gru",
+    "stycz lut mar kw maj czerw lip sierp wrz paz list grud",
+    "січня лютого березня квітня травня червня липня серпня вересня жовтня листопада грудня",
+    "січень лютий березень квітень травень червень липень серпень вересень жовтень листопад грудень",
+    "січ лют бер кві тра чер лип сер вер жов лис гру",
+    "січ лют бер квіт трав черв лип серп вер жовт лист груд",
+    "january february march april may june july august september october november december",
+    "jan feb mar apr may jun jul aug sep oct nov dec",
+):
+    MONTHS.update({word: n for n, word in enumerate(names.split(), 1)})
+MONTHS.update(sept=9, wrzesnia=9, pazdziernika=10)
+MONTH = r"(?:" + "|".join(sorted(MONTHS, key=len, reverse=True)) + r")\.?"
+SEP = r"(?:[ \t]*[./‐‑–-][ \t]*|[ \t]+)"
+DAY = r"\d{1,2}(?:st|nd|rd|th)?"
+DATE_TEXT = (rf"(?:\d{{4}}{SEP}\d{{1,2}}{SEP}\d{{1,2}}"
+             rf"|\d{{1,2}}{SEP}(?:\d{{1,2}}|{MONTH}){SEP}\d{{4}}"
+             rf"|{MONTH} +{DAY},? +\d{{4}})")
 
 
 def issue_iso(value):
-    # Payment receipts: "31 жовт. 2026 р., 20:08".
-    receipt = re.fullmatch(r"(\d{1,2})\s+([а-яіїє]{3,})\.?\s+(\d{4})(?:\s*р\.?)?(?:,?\s*\d{1,2}:\d{2})?", value.strip().lower())
-    if receipt and receipt[2][:3] in MONTHS_UA:
-        return date(int(receipt[3]), MONTHS_UA.index(receipt[2][:3])+1, int(receipt[1])).isoformat()
-    written = re.fullmatch(r"(\d{1,2})\s+([a-ząćęłńóśźż]+)\s+(\d{4})(?:\s*r\.?)?", value.strip().lower())
-    if written and written[2] in MONTHS_PL:
-        return date(int(written[3]), MONTHS_PL.index(written[2])+1, int(written[1])).isoformat()
-    m = re.fullmatch(r"([0-9]{2}|[0-9]{4})([./-])([0-9]{2})\2([0-9]{2}|[0-9]{4})", value.strip())
-    require(m and len(m[1]) != len(m[4]), "invalid_date")
-    parts = [m[1], m[3], m[4]]
-    if len(parts[0]) == 2:
-        parts.reverse()
-    return date.fromisoformat("-".join(parts)).isoformat()
+    text = " ".join(value.casefold().split())
+    require(re.fullmatch(DATE_TEXT + r"(?: *(?:р|r|roku|року)\.?)?"
+                         r"(?:(?:t|,? +)(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?"
+                         r"(?: *[ap]m|z|[+-]\d\d:?\d\d)?)?", text), "invalid_date")
+    raw = re.match(DATE_TEXT, text)[0]
+    a, b, c = re.split(SEP, re.sub(r"(?<=[^\d\s])\.(?= )", "", raw.replace(",", "")))
+    if len(a) == 4 and a.isdigit():
+        return date(int(a), int(b), int(c)).isoformat()
+    if a.rstrip(".") in MONTHS:
+        a, b = re.sub(r"(?:st|nd|rd|th)$", "", b), a
+    month = int(b) if b.isdigit() else MONTHS.get(b.rstrip("."), 0)
+    return date(int(c), month, int(a)).isoformat()
 
 
-# Require the issue label itself. KSeF may insert a statutory citation before the colon.
-ISSUE_LABEL = (r"\b(?:data wystawienia(?: faktury)?|issue date|date of issue)"
-               r"(?:[ \t]*,[ \t]*z zastrzeżeniem art\.? 106na ust\.? 1 ustawy)?")
-ISSUE_DATE = (ISSUE_LABEL + r"[ \t]*:?[ \t]*(?:\n[ \t]*)?"
-              r"(\d{4}[./-]\d\d[./-]\d\d|\d\d[./-]\d\d[./-]\d{4})\b")
+ISSUE_LABEL = (r"\b(?:data wystawienia(?: faktury)?|issue date|date of issue|invoice date|дата виставлення(?: рахунку)?)"
+               r"(?:\s*,?\s*z\s+zastrze[żz]eniem\s+art\.?\s*106na\s+ust\.?\s*1\s+ustawy)?")
+ISSUE_DATE = ISSUE_LABEL + r"[ \t]*:?[ \t]*(?:\n[ \t]*)?(" + DATE_TEXT + r")(?=\b|t\d\d:)"
 
 
 def fields(text):
@@ -94,14 +108,17 @@ def fields(text):
     patterns = {
         "number": (rf"(?:{HEADER}|numer faktury) *(?:(?:nr\.?|no\.?|:) *:? *([a-z0-9][a-z0-9./_-]*)"
                    r"| +(?!(?:nr|no|vat|pro|koryguj|zaliczk|sprzeda|podstaw|rozlicz)\b)([a-z0-9]*[0-9][a-z0-9./_-]*))"),
-        "seller": r"(?:sprzedawca|seller) *:? *(?:nip *:?)? *((?:pl *)?[0-9 -]+)",
-        "buyer": r"(?:nabywca|buyer) *:? *(?:nip *:?)? *((?:pl *)?[0-9 -]+)",
+        "seller": r"(?:sprzedawca|seller) *:? *(?:nip *:?)? *((?:pl *)?[0-9 .-]+)",
+        "buyer": r"(?:nabywca|buyer) *:? *(?:nip *:?)? *((?:pl *)?[0-9 .-]+)",
         "part": r"(?:strona|page|str\.) *:? *(\d{1,4}) *(?:/|z|of) *(\d{1,4})\b",
         "issue": ISSUE_DATE,
     }
-    codes = set(re.findall(r"\b[a-z0-9]{10}-[0-9]{8}-[a-z0-9]{12}-[a-z0-9]{2}\b",text))
+    codes = set(re.findall(r"\b[a-z0-9]{10} *[-‐‑] *[0-9]{8} *[-‐‑] *[a-z0-9]{12} *[-‐‑] *[a-z0-9]{2}\b",text))
+    codes = {ksef_key(code) for code in codes}
+    if len(codes) > 1:
+        issues.append("multiple_ksef")
     if len(codes)==1:
-        result["ksef"] = next(iter(codes)).upper()
+        result["ksef"] = ksef_key(next(iter(codes)))
     if ksef:
         for role,section in (("seller","sprzedawca"),("buyer","nabywca")):
             chunk = re.search(r"(?ims)^\s*"+section+r"\s*\n(.*?)(?=\n\s*(?:sprzedawca|nabywca|przedmiot faktury)\s*\n|\Z)",original_text)
@@ -119,9 +136,13 @@ def fields(text):
     for key, pattern in patterns.items():
         found = re.findall(pattern, text)
         if key == "issue":
-            found = list(dict.fromkeys(found))
+            try:
+                found = list(dict.fromkeys(issue_iso(v) for v in found))
+            except ValueError:
+                issues.append("invalid_date")
+                continue
             # Multiple unlabelled date values beside one label are not a unique issue date.
-            if re.search(ISSUE_DATE + r"[ \t,;|/-]+\d{2,4}[./-]\d\d[./-]\d{2,4}\b", text):
+            if re.search(ISSUE_DATE + r"[ \t,;|/-]+" + DATE_TEXT + r"\b", text):
                 issues.append("multiple_issue")
                 continue
         if len(found) > 1:
@@ -134,6 +155,8 @@ def fields(text):
                 else:
                     if isinstance(value, tuple):
                         value = next((v for v in value if v), "")
+                    if key == "number":
+                        value = identifier(value)
                     if key in ("seller", "buyer"):
                         value = nip(value)
                 result[key] = value
