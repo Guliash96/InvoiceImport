@@ -1,6 +1,7 @@
 """Symfonia 27 saldeofk.ams, CP1250 with CRLF."""
 from decimal import Decimal
 from .domain import nip, require
+from .validate import vat_rate
 
 _TRANSLATE=str.maketrans("ąćęłńóśźżĄĆĘŁŃÓŚŹŻ","acelnoszzACELNOSZZ")
 
@@ -60,8 +61,10 @@ def render(owner,direction,records):
             block("zapis",strona=p["side"],konto=code,kwota=money(p["amount"]),IdDlaRozliczen=str(i),
                   NumerDok=d["number"],opis=label,Pozycja="0",ZapisRownolegly="0")
         for g in d["vatGroups"]:
-            zw=g["rate"]=="ZW"
-            start("rejestr",dict(skrot="F vat PL PLN "+g["rate"].lower(),stawka="-1" if zw else g["rate"],
+            rate=vat_rate(g["rate"])
+            require(rate in ("23","8","5","0","ZW"),"unsupported_vat")
+            zw=rate=="ZW"
+            start("rejestr",dict(skrot="F vat PL PLN "+rate.lower(),stawka="-1" if zw else rate,
                   ABC="A",metoda_vat="0",okres="",netto=money(g["net"]),vat=money(g["vat"]),
                   brutto=money(g["gross"])))
             if zw:

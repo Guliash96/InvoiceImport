@@ -85,6 +85,7 @@ class Admin:
         self.monthly=spin(money=True)
         settings.addRow(t("Firma · USD / miesiąc|Підприємство · USD / місяць"),self.monthly)
         self.model=W.QComboBox()
+        self.model.addItem("Gemini 3.8 Flash","gemini-3.8-flash")
         self.model.addItem("Gemini 3.5 Flash-Lite","gemini-3.5-flash-lite")
         self.model.addItem("Gemini 3.1 Flash-Lite","gemini-3.1-flash-lite")
         settings.addRow(t("Model|Модель"),self.model)

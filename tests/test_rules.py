@@ -56,6 +56,14 @@ class Rules(unittest.TestCase):
         self.doc["vatGroups"].pop()
         self.blocked("amounts")
 
+    def test_postings_use_printed_summary(self):
+        self.doc["items"] = [dict(category="rent", quantity="3", unitPrice="1", vat="")]
+        self.doc["vatGroups"][0]["rate"] = "23% lub 22%"
+        self.doc.update(payable="0", balanceDue="99")
+        result = self.proposal()
+        self.assertEqual(result["vatGroups"], [dict(rate="23",net="10.00",vat="2.30",gross="12.30")])
+        self.assertEqual([p["amount"] for p in result["postings"]], ["10.00","2.30","12.30"])
+
     def test_manual(self):
         split = [dict(account="401", amount="3"), dict(account="402", amount="7")]
         result = self.proposal(split=split)

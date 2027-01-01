@@ -296,7 +296,7 @@ class Window(W.QMainWindow):
                 obj.setItemText(j,self.t(obj.itemData(j)))
         for j,(key,table) in enumerate(self.tables.items()):
             self.tabs.setTabText(j,self.t(key))
-            hint = {"items":"Wszystkie pozycje z kategorią|Усі позиції з категорією",
+            hint = {"items":"Pozycje służą do wyboru konta|Позиції для вибору рахунку",
                     "vatGroups":"Jedna suma na stawkę z faktury|Один підсумок на ставку з фактури",
                     "split":"Opcjonalnie. Razem pełne netto|Необов’язково. Разом повне netto"}
             self.tabs.setTabToolTip(j,self.t(hint[key]))
@@ -441,6 +441,11 @@ class Window(W.QMainWindow):
         r = self.session.rows[i]
         if self.session.scope.get("selected"):
             state = self.session.matches[i]
+            # Name the real problem, not only that the document is already stored.
+            reason = storage.alert_reason(self.session,i)
+            if reason and state in ("registered","file_created"):
+                from .labels import LABELS
+                state = reason if reason in LABELS else "review"
             return f"{r['fields'].get('number') or r['name']}\n{self.t(state)}  ·  {','.join(map(str,r['pages']))}"
         return f"{r['fields'].get('number') or r['name']}\n{self.t(r['status'])}  ·  {','.join(map(str,r['pages']))}"
 
@@ -485,12 +490,10 @@ class Window(W.QMainWindow):
             entries=[self.t("Lista faktur → Kontrahent i konta księgowe|Список фактур → Контрагент і рахунки обліку")]
             if reason in LABELS:
                 entries.append(self.t(reason))
-        from .validate import line_mismatch
-        for n,item in enumerate(r["fields"].get("items") or [],1):
-            bad = line_mismatch(item)
-            if bad:
-                entries.append(self.t("Pozycja|Позиція")+f" {n}: {bad[0]} × {bad[1]} ≠ {bad[2]}")
         for fix in r["fields"].get("autoFix",[]):
+            if fix["field"]=="items":
+                entries.append(self.t("Usunięto podpozycje|Прибрано підрядки")+f": {fix['before']} → {fix['after']}")
+                continue
             entries.append(self.t("Poprawiono ilość, pozycja|Виправлено кількість, позиція")+f" {fix['line']}: {fix['before']} → {fix['after']}")
         if self.session.scope.get("selected") and self.session.matches[self.index]=="version_conflict":
             f = r["fields"]
@@ -680,12 +683,12 @@ class Window(W.QMainWindow):
         W.QMessageBox.information(self,"InvoiceImport",self.t(
             "Wybierz firmę, dodaj PDF spoza folderu roboczego i sprawdź podział stron. "
             "Na liście faktur wybierz Otwórz PDF lub Edytuj fakturę. Pro forma trafia do osobnego folderu Proformy. "
-            "Sprawdź strony, pozycje i VAT według oryginału. Kwoty z kropką lub przecinkiem, stawki bez %. "
+            "Sprawdź strony, podsumowanie faktury i VAT. Kwoty z kropką lub przecinkiem, stawki bez %. "
             "Zapisz przed zmianą dokumentu. Gemini otrzymuje wybrany dokument po potwierdzeniu lub automatycznie według ustawień administratora. "
             "Raport obejmuje również pominięte dokumenty.|"
             "Виберіть фірму, додайте PDF поза робочою папкою й перевірте поділ сторінок. "
             "У списку фактур виберіть «Відкрити PDF» чи «Редагувати фактуру». Проформи зберігаються в папці Proformy. "
-            "Звірте сторінки, позиції та VAT з оригіналом. Суми вводьте з крапкою або комою, ставки без %. "
+            "Звірте сторінки, підсумок фактури та VAT. Суми вводьте з крапкою або комою, ставки без %. "
             "Збережіть зміни перед переходом. Gemini отримує вибраний документ після підтвердження або автоматично за налаштуванням адміністратора. "
             "Звіт охоплює також пропущені документи."))
 
@@ -972,12 +975,12 @@ class Window(W.QMainWindow):
             self.banner.setText(note)
             indices = [i for i,state in session.matches.items() if state in ("draft","review")
                        and not session.rows[i]["checked"] and not session.rows[i]["decision"]
-                       and not session.rows[i]["fields"].get("items")
+                       and not session.rows[i]["fields"].get("vatGroups")
                        and session.rows[i]["fields"].get("kind")!="statement"
                        and not set(session.rows[i]["source"]).intersection(("multiple_documents","pagination","conflict_number","unsupported_kind","conflict_seller","conflict_buyer","conflict_issue"))]
             pending_push = [
                 i for i, r in enumerate(session.rows)
-                if r.get("checked") and not r.get("decision") and r["fields"].get("items")
+                if r.get("checked") and not r.get("decision") and r["fields"].get("vatGroups")
                 and session.matches.get(i) not in ("registered", "file_created", "symfonia_match", "foreign_firm", "proforma", "outside_year", "duplicate_candidate", "local_match")
                 and not (r.get("sync") or {}).get("revision")
             ]

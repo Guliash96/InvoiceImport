@@ -103,6 +103,10 @@ def prepare(paths,client,company,actor,*,starts=None,root=None,history=(),resume
                                progress=lambda name,n:progress(f"PDF / OCR   {name}   ·   {n}") if progress else None)
     session = Review(work,batch,str(company["year"]),actor)
     for row in session.rows:
+        # Bank statements are not invoices and are never sent to recognition.
+        if row["name"].casefold().startswith(("wyciag","wyciąg")):
+            row["fields"]["kind"]="statement"
+    for row in session.rows:
         if row["pages"]:
             name=row["name"]
             pages=batch["files"][name]["pages"]
@@ -200,9 +204,7 @@ def can_auto_accept(session, i, fields, *, issue_check=None, matches=None):
     elif not buyer and not person_buyer:
         reasons.append("party")
     direction = "sale" if seller == session.owner else "purchase" if buyer == session.owner else None
-    from .validate import reconcile, line_mismatch
-    if any(line_mismatch(x) for x in fields.get("items") or []):
-        reasons.append("quantity")
+    from .validate import reconcile
     try:
         reconcile(fields)
     except (ValueError, TypeError, KeyError):
@@ -360,16 +362,37 @@ def recognize(session, indices, progress=None, *, auto_sync=False):
 def merge(row,result):
     f = dict(result["fields"])
     # Gemini sometimes copies the printed Polish date despite the ISO prompt.
-    for key in ("operation", "due"):
+    for key in ("issue", "operation", "due"):
         if f.get(key):
             try:
                 f[key] = intake.issue_iso(f[key])
             except ValueError:
-                f.setdefault("ocrReview", []).append(key)
+                # A payment deadline cannot block recognition of an invoice.
+                if key != "due":
+                    f.setdefault("ocrReview", []).append(key)
     if f.get("number"):
         f["number"]=re.sub(r"\s*/\s*", "/", f["number"].strip())
-    segment.compare(row.get("segment"),f,result.get("issueCheck"))
+    check = result.get("issueCheck")
     prior = row["fields"]
+    if check and check.get("ocrOnly"):
+        # Check both earlier reads before trusting an OCR-only date.
+        conflict = bool({"multiple_issue", "conflict_issue", "invalid_date"} & set(row.get("source", ())))
+        for source in (prior, row.get("segment") or {}):
+            other = source.get("issue")
+            if not other:
+                continue
+            try:
+                other = intake.issue_iso(other)
+            except ValueError:
+                if not re.search(r"\d", other):
+                    continue
+            if other != f["issue"]:
+                conflict = True
+                break
+        if conflict:
+            check.update(confirmed=False, ambiguous=True)
+            f.setdefault("ocrReview", []).append("issue")
+    segment.compare(row.get("segment"),f,check)
     if not f.get("kind"):
         f["kind"]=prior.get("kind","other")
     if prior.get("kind") in ("correction","proforma","advance") and prior["kind"]!=f["kind"]:
@@ -379,15 +402,13 @@ def merge(row,result):
         if f.get("ksef") and prior["ksef"]!=f["ksef"].upper():
             f.setdefault("ocrReview",[]).append("ksef")
         f["ksef"]=prior["ksef"]
+    from .validate import reconcile, vat_rate
     for key in ("items", "vatGroups"):
         for item in f.get(key) or []:
             if isinstance(item.get("rate"), str):
-                item["rate"] = item["rate"].strip().removesuffix("%").strip()
-    from .validate import reconcile, fix_quantities
-    if fix_quantities(f):
-        f.setdefault("ocrReview",[]).append("quantity")
+                item["rate"] = vat_rate(item["rate"])
     try:
         reconcile(f)
     except (ValueError,TypeError,KeyError):
-        f.setdefault("ocrReview",[]).extend(["net","vat","gross","items","vatGroups"])
+        f.setdefault("ocrReview",[]).extend(["net","vat","gross","vatGroups"])
     return f

@@ -74,7 +74,7 @@ class Core(unittest.TestCase):
 
     def test_unsupported(self):
         for changes in (dict(currency="EUR"), dict(reverseCharge=True),
-                        dict(kind="correction"), dict(number=" "), dict(payable="0")):
+                        dict(kind="correction"), dict(number=" ")):
             self.assertTrue(inspect(invoice(**changes))[1])
 
     def test_exact_breakdown(self):
@@ -83,7 +83,7 @@ class Core(unittest.TestCase):
         doc = invoice(net="150", vat="27", gross="177", items=rows, vatGroups=rows)
         self.assertEqual(inspect(doc)[1], [])
         for change in (dict(gross="177.01"), dict(net=150), dict(vat=None),
-                       dict(items=[dict(rows[0], currency="EUR"), rows[1]]),
+                       dict(vatGroups=[dict(rows[0], currency="EUR"), rows[1]]),
                        dict(vatGroups=[dict(rows[0], rate="8"), rows[1]])):
             self.assertIn("amounts", inspect(dict(doc, **change))[1])
 
@@ -100,12 +100,12 @@ class Core(unittest.TestCase):
         item = dict(rate="0", net="10", gross="10", vat="0")
         for rate in ("ZW", "NP", "0"):
             doc = invoice(gross="10", vat="0", items=[item], vatGroups=[dict(item, rate=rate)])
-            self.assertEqual(bool(inspect(doc)[1]), rate != "0")
+            self.assertEqual(inspect(doc)[1], [])
 
-    def test_missing_detail(self):
-        for field in ("items", "vatGroups"):
-            for value in ([], None):
-                self.assertIn("amounts", inspect(invoice(**{field: value}))[1])
+    def test_summary_required_but_item_amounts_optional(self):
+        for value in ([], None):
+            self.assertIn("amounts", inspect(invoice(vatGroups=value))[1])
+            self.assertEqual(inspect(invoice(items=value, payable="0", balanceDue="7"))[1], [])
 
     def test_wrong_tax_even_if_balanced(self):
         row = dict(net="10", vat="2", gross="12")
@@ -155,11 +155,11 @@ class Core(unittest.TestCase):
             doc = invoice(**row, items=[item], vatGroups=[item])
             self.assertEqual(inspect(doc)[1], [] if ok else ["amounts"])
 
-    def test_line_rounding_requires_review(self):
+    def test_summary_overrides_line_rounding(self):
         item = dict(rate="23", net="0.50", vat="0.12", gross="0.62")
         group = dict(rate="23", net="1", vat="0.23", gross="1.23")
         doc = invoice(net="1", vat="0.23", gross="1.23", items=[item]*2, vatGroups=[group])
-        self.assertIn("amounts", inspect(doc)[1])
+        self.assertEqual(inspect(doc)[1], [])
 
 
 TAX = "0000000017"

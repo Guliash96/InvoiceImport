@@ -48,7 +48,7 @@ LABELS = {
     "missing_category": "Brak kategorii|Бракує категорії", "category_basis": "Wybierz netto lub brutto|Виберіть netto або brutto",
     "missing_account": "Brak konta|Рахунок відсутній", "ambiguous_account": "Kilka kont|Кілька рахунків",
     "unconfirmed_account": "Niepotwierdzone konto|Непідтверджений рахунок",
-    "amounts": "Sprawdź pozycje i VAT|Звірте позиції та VAT", "split_total": "Podział nie zgadza się z kwotą netto|Розподіл не збігається із сумою без ПДВ",
+    "amounts": "Sprawdź podsumowanie faktury i VAT|Звірте підсумок фактури та VAT", "split_total": "Podział nie zgadza się z kwotą netto|Розподіл не збігається із сумою без ПДВ",
     "symfonia_match": "Zgodność z listą Symfonii|Збіг зі списком Symfonia",
     "duplicate_candidate": "Możliwy duplikat|Можливий дубль", "conflicting_sources": "Sprzeczne dane|Суперечливі дані",
     "pagination": "Sprawdź komplet stron|Перевірте повноту сторінок", "crop": "Przycięta strona|Обрізана сторінка",

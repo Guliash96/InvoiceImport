@@ -148,7 +148,7 @@ export async function handler(req: Request) {
       responseMimeType: "application/json",
       responseSchema: task.schema,
       maxOutputTokens: action === "crop" ? 256 : 8192,
-      thinkingConfig: { thinkingLevel: "MINIMAL" },
+      thinkingConfig: { thinkingLevel: cfg.model === "gemini-3.8-flash" ? "LOW" : "MINIMAL" },
     };
     const count = await google(":countTokens", { contents }, 14000);
     if (!count.ok) return fail("model");
@@ -185,7 +185,8 @@ export async function handler(req: Request) {
             Number.isSafeInteger(a) && Number.isSafeInteger(b) && a > 0 &&
             b >= a
           ) {
-            tokens = { input: a, output: b - a };
+            const cached = result.usageMetadata?.cachedContentTokenCount;
+            tokens = { input: a, output: b - a, cached: Number.isSafeInteger(cached) && cached >= 0 && cached <= a ? cached : 0 };
             state = result.candidates?.[0]?.finishReason === "STOP"
               ? "ok"
               : "error";

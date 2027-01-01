@@ -236,7 +236,7 @@ def alert_reason(session,i):
 def needs_review(session,i):
     """Only real problems stay in the review list: not stored, foreign or pro forma documents."""
     reason=alert_reason(session,i)
-    return bool(reason) and reason not in DUPLICATES|{"foreign_firm","proforma"}
+    return bool(reason) and reason not in DUPLICATES|{"foreign_firm","proforma","statement"}
 
 
 def save_alerts(session):

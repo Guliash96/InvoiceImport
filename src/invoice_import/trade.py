@@ -53,12 +53,11 @@ def signals(doc, direction):
     kinds = {r.get("supply") for r in rows if isinstance(r, dict)} if isinstance(rows, list) else set()
     if doc.get("exception"):
         issues.append("special_service")
-    if extended or "foreign_party" in issues or any(kinds):
+    domestic=all(country=="PL" for country in countries.values()) and doc.get("currency")=="PLN"
+    if not domestic and (extended or "foreign_party" in issues or any(kinds)):
         if not kinds or kinds - {"goods", "service", "mixed"}:
             issues.append("unknown_supply")
-        # Separately identified domestic lines still pass account allocation checks.
-        domestic=all(country=="PL" for country in countries.values()) and doc.get("currency")=="PLN"
-        if "mixed" in kinds or (not domestic and {"goods", "service"} <= kinds):
+        if "mixed" in kinds or {"goods", "service"} <= kinds:
             issues.append("mixed_supply")
         seller = countries["seller"]
         if direction == "purchase" and seller != "PL" and seller in EU | OTHER:

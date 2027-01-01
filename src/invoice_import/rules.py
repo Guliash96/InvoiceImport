@@ -54,14 +54,21 @@ def _allocate(doc, rules, split):
 
     basis = rules.get("basis")
     require(basis in ("net", "gross"), "category_basis")
-    totals = defaultdict(Decimal)
-    for row in doc["items"]:
-        category = (row.get("category") or "").strip()
-        require(category, "missing_category")
-        totals[category] += amount(row[basis])
-    largest = max(totals.values())
-    winners = [k for k, v in totals.items() if v == largest]
-    require(len(winners) == 1, "category_tie")
+    items = doc.get("items") or []
+    categories = [(row.get("category") or "").strip() for row in items]
+    require(categories and all(categories), "missing_category")
+    winners = list(dict.fromkeys(categories))
+    if len(winners) > 1:
+        # Values can rank account suggestions, never supply a posting amount.
+        totals = defaultdict(Decimal)
+        for category, row in zip(categories, items):
+            try:
+                totals[category] += amount(row.get(basis))
+            except ValueError:
+                raise ValueError("ambiguous_account") from None
+        largest = max(totals.values())
+        winners = [k for k, v in totals.items() if v == largest]
+        require(len(winners) == 1, "category_tie")
     choices = rules["categories"].get(winners[0], [])
     require(isinstance(choices, list) and choices, "missing_account")
     require(len(choices) == 1, "ambiguous_account")
@@ -125,7 +132,7 @@ def propose(owner, doc, year, plan, rules, card, *, history, split=None, start=N
         policy = policy_for(rules, direction, doc["kind"])
         with localcontext() as ctx:
             ctx.prec = 40
-            groups = breakdown(doc["items"], doc["currency"], False, printed=doc.get("ocrPrintedVat",()))
+            groups = breakdown(doc["vatGroups"], doc["currency"])
             vat_groups = [dict(rate=k, **{f: format(v, ".2f") for f, v in zip(MONEY, values)})
                           for k, values in groups.items()]
             allocations = _allocate(doc, policy, split)

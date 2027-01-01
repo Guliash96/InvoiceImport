@@ -12,7 +12,7 @@ from contextlib import closing
 from .domain import nip, require
 from .validate import totals
 
-MODEL = "gemini-3.5-flash-lite"
+MODEL = "gemini-3.8-flash"
 FIELDS = ("number", "seller", "buyer", "issue", "net", "vat", "gross", "currency")
 SCHEMA = {"type": "OBJECT", "properties": {k: {"type": "STRING"} for k in FIELDS},
           "required": list(FIELDS)}
@@ -153,7 +153,7 @@ def crop_payload(field, png):
     return {"contents": [{"parts": [{"text": prompt}, {"inlineData": {
         "mimeType": "image/png", "data": base64.b64encode(png).decode()}}]}],
         "generationConfig": {"responseMimeType": "application/json", "responseSchema": schema,
-                             "maxOutputTokens": 128, "thinkingConfig": {"thinkingLevel": "MINIMAL"}}}
+                             "maxOutputTokens": 128, "thinkingConfig": {"thinkingLevel": "LOW"}}}
 
 
 def benchmark(ledger, mode, data, *, send=_request, page=None, categories=CATEGORIES):
@@ -175,7 +175,7 @@ def benchmark(ledger, mode, data, *, send=_request, page=None, categories=CATEGO
         data = data.encode()
     payload = {"contents": [{"parts": [{"text": PROMPT}, part]}],
                "generationConfig": {"responseMimeType": "application/json", "responseSchema": SCHEMA,
-                                    "maxOutputTokens": 512, "thinkingConfig": {"thinkingLevel": "MINIMAL"}}}
+                                    "maxOutputTokens": 512, "thinkingConfig": {"thinkingLevel": "LOW"}}}
     if mode in ("invoice_pdf", "details_pdf"):
         payload["contents"][0]["parts"][0]["text"] += (
             " All pages form one invoice. Read every page. Use final invoice totals, never page "
@@ -240,7 +240,7 @@ def _attempt(ledger, mode, data, payload, decode, send):
                                 fields=json.loads(previous[2] or "null"))
             count = db.execute("SELECT COUNT(*) FROM attempts WHERE mode=?", (mode,)).fetchone()[0]
             spent = db.execute("SELECT COALESCE(SUM(micro_usd),0) FROM attempts").fetchone()[0]
-            reserve = 24000 if mode == "details_pdf" else RESERVE
+            reserve = 80000 if mode == "details_pdf" else RESERVE
             require(send is not _request and count < 5 and spent + reserve <= LIMIT, "budget_or_count_limit")
             attempt = db.execute("""INSERT INTO attempts(mode,digest,status,micro_usd)
                                   VALUES(?,?,'pending',?)""", (mode, digest, reserve)).lastrowid
@@ -252,7 +252,10 @@ def _attempt(ledger, mode, data, payload, decode, send):
             inputs = usage["promptTokenCount"]
             outputs = usage["totalTokenCount"] - inputs
             require(type(inputs) is int and type(outputs) is int and inputs > 0 and outputs >= 0, "usage")
-            cost = (inputs * 3 + outputs * 25 + 9) // 10
+            cached = usage.get("cachedContentTokenCount", 0)
+            if type(cached) is not int or not 0 <= cached <= inputs:
+                cached = 0
+            cost = (inputs * 30 + outputs * 150 - cached * 27 + 19) // 20
             candidate = response["candidates"][0]
             if candidate.get("finishReason")=="MAX_TOKENS":
                 raise ValueError("too_long")

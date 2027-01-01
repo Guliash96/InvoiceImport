@@ -65,6 +65,9 @@ class Batch(unittest.TestCase):
             check=dict(local=dates,ambiguous=False,confirmed=False)
             segment.compare(hint,dict(number="X",issue=hint["issue"],ocrReview=["issue"]),check)
             self.assertEqual(check["confirmed"],expected)
+        fields=dict(number="X",issue="2026-01-02",ocrReview=[])
+        segment.compare(hint,fields,dict(confirmed=True,local=[fields["issue"]],ambiguous=False))
+        self.assertEqual(fields["ocrReview"],[])
         self.assertEqual(gemini.normalize_number("1 234,56"),"1234.56")
         self.assertEqual(gemini.normalize_number("12 34,56"),"12 34,56")
 

@@ -34,6 +34,13 @@ class Retry(unittest.TestCase):
                 intake.issue_iso(bad)
         self.assertNotIn("issue",intake.fields("Data wystawienia:\nData dostawy: 2026.02.28"))
 
+    def test_issue_label_and_payment_deadline(self):
+        title = "Data wystawienia, z zastrzeżeniem art. 106na ust. 1 ustawy: "
+        due = "Termin płatności: 18.03.2026"
+        self.assertEqual(intake.fields(title + "01.03.2026 " + due)["issue"], "2026-03-01")
+        self.assertNotIn("issue", intake.fields(title + "\n" + due))
+        self.assertIn("multiple_issue", intake.fields(title + "01.03.2026 18.03.2026")["issues"])
+
     def test_details_issue_guard(self):
         import sqlite3
         from contextlib import closing
@@ -41,12 +48,13 @@ class Retry(unittest.TestCase):
         for role in ("seller","buyer"):
             wire[role+"Nip"] = wire.pop(role)
         data = packet([sample("123")])
-        for printed, status in (("01.03.2026","ok"), ("2026.03.07","review"), ("","review")):
+        for printed, status in (("01.03.2026","ok"), ("2026.03.07","review"), ("","ok")):
             result = gemini.benchmark(self.db,"details_pdf",data,
                                       send=lambda _: response(dict(wire,issue=printed)))
             self.assertEqual(result["status"],status)
             self.assertEqual(result["issueCheck"]["local"],["2026-03-01"])
-            self.assertEqual(result["fields"]["issue"],"2026-03-01" if status=="ok" else "")
+            self.assertEqual(result["issueCheck"]["ocrOnly"], not printed)
+            self.assertEqual(result["fields"]["issue"],"2026-03-01" if status=="ok" else "2026-03-07")
             self.assertEqual(result["fields"]["number"],"123")
             with closing(sqlite3.connect(self.db)) as db:
                 saved = db.execute("SELECT status,result FROM attempts WHERE id=?",(result["id"],)).fetchone()
@@ -55,9 +63,10 @@ class Retry(unittest.TestCase):
     def test_ambiguous_issue(self):
         data = packet([sample("123"),sample("123")])
         for other in ({"issue":"2026-03-02","issues":[]},{"issues":["multiple_issue"]}):
-            with patch.object(intake,"read_page",side_effect=[{"issue":"2026-03-01","issues":[]},other]):
-                result = recheck.check_issue(data,dict(status="ok",fields={"issue":"2026-03-01"}))
+            with patch.object(intake,"fields",side_effect=[{"issue":"2026-03-01","issues":[]},other]):
+                result = recheck.check_issue(data,dict(status="ok",fields={"issue":""}))
                 self.assertEqual(result["status"],"review")
+                self.assertFalse(result["issueCheck"]["ocrOnly"])
                 self.assertEqual(result["fields"]["issue"],"")
 
     def test_auto_and_cache(self):
@@ -80,7 +89,7 @@ class Retry(unittest.TestCase):
             self.assertEqual(result["comparison"]["original"], self.first)
             self.assertEqual(result["comparison"]["evidence"]["issue"]["status"], "confirmed")
         self.assertEqual(len(calls), 2)
-        self.assertEqual(result["micro_usd"], 80)
+        self.assertEqual(result["micro_usd"], 300)
 
     def test_unconfirmed(self):
         def timeout(payload):

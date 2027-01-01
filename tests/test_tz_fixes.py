@@ -89,5 +89,15 @@ class Fixes(unittest.TestCase):
         self.assertTrue(validate.fix_quantities(bad))
 
 
+class Receipts(unittest.TestCase):
+    def test_breakdown_and_date(self):
+        from invoice_import import intake
+        f = dict(gross="600.00", items=[dict(gross=g) for g in ("132.42","68.05","64.37","105.57","52.17","53.40",
+                 "308.19","218.30","89.89","48.71","48.71","5.11","5.11")])
+        validate.drop_breakdown(f)
+        self.assertEqual([x["gross"] for x in f["items"]], ["132.42","105.57","308.19","48.71","5.11"])
+        self.assertEqual(intake.issue_iso("31 жовт. 2026 р., 20:08"), "2026-10-31")
+
+
 if __name__ == "__main__":
     unittest.main()

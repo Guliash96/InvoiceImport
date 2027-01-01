@@ -1,9 +1,9 @@
 """Symfonia 27 saldeofk.ams, CP1250 with CRLF."""
-from collections import defaultdict
 from decimal import Decimal
 import re
 from .domain import nip, require
 from .trade import signals
+from .validate import vat_rate
 
 
 def parse(raw, direction):
@@ -138,22 +138,23 @@ def _verify(raw,owner,direction,records):
                     Pozycja="0",ZapisRownolegly="0"),"posting")
             balance[side]+=amount
         require(balance["WN"]==balance["MA"]==gross,"balance")
-        totals=defaultdict(lambda:[Decimal(0)]*3)
-        for item in d["items"]:
-            for j,k in enumerate(("net","vat","gross")):
-                totals[item["rate"]][j]+=Decimal(item[k])
-        require(tuple(map(sum,zip(*totals.values())))==tuple(Decimal(d[k]) for k in ("net","vat","gross")),"sum")
+        totals=[Decimal(0)]*3
+        seen=set()
         for group in d["vatGroups"]:
             tag,row,sub=next(children)
-            rate=group["rate"]
-            require(rate in ("23","8","5","0","ZW"),"rate")
+            rate=vat_rate(group["rate"])
+            require(rate in ("23","8","5","0","ZW") and rate not in seen,"rate")
+            seen.add(rate)
             values=amounts(row,("netto","vat","brutto"),group)
-            require(tag=="rejestr" and list(values)==totals.pop(rate),"vat_sum")
+            require(tag=="rejestr","vat_sum")
+            for j,value in enumerate(values):
+                totals[j]+=value
             nested=[]
             if rate=="ZW":
                 nested=[("pozycja vat",dict(stawka="-1",stawka_pl="-1",wartosc=format(values[0],".2f")),[])]
             require(sub==nested and row==dict(skrot="F vat PL PLN "+rate.lower(),
                     stawka="-1" if rate=="ZW" else rate,ABC="A",metoda_vat="0",okres=""),"register")
-        require(not totals and next(children)==("transakcja",dict(idDlaRozliczen=analytic,
+        require(seen and totals==[Decimal(d[k]) for k in ("net","vat","gross")],"sum")
+        require(next(children)==("transakcja",dict(idDlaRozliczen=analytic,
                 termin=dates["due"]),[]) and next(children,None) is None,"payment")
     require(next(nodes,None) is None,"extra_document")

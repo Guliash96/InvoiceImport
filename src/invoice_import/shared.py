@@ -134,7 +134,7 @@ def suggest(accounts, route, f):
                     if not a.get("directory") and code.startswith(("3","4","5"))
                     and (code.startswith(prefix) if not prefix or prefix.endswith("-") else code == prefix)
                     and term in reference.title(a["name"])]
-        require(items, "amounts")
+        require(items, "missing_account")
         policy = dict(basis="net",categories=categories)
         code = rules._allocate(dict(f,items=items),policy,None)[0][0]
     return [dict(account=code,amount=f["net"])]
@@ -207,7 +207,6 @@ def record(firm, accounts, cards, row, choice):
     partner.update({k:card[k] for k in ADDRESS})
     if not tax:
         partner.update(personName=card["name"],personRef=card["personRef"])
-    require(all(item.get("description","").strip() for item in f.get("items",[])), "items")
     base = "201-3-1" if sale else "202-3-1"
     leaves = usable(accounts)
     require(base in leaves and "kontrahen" in leaves[base].get("directory","").lower(), "settlement_account")

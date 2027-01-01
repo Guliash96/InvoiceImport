@@ -102,7 +102,7 @@ class Release(unittest.TestCase):
         self.assertTrue(any(f["ocrEvidence"].values()))
         s.update(0,f,"recognize")
         self.assertTrue(s.path.exists())
-        self.assertEqual(result["micro_usd"],2800)
+        self.assertEqual(result["micro_usd"],9000)
 
     def test_live_meter_with_fake_https(self):
         # Exercise the production adapter without reading any credential or contacting Google.

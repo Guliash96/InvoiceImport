@@ -39,6 +39,9 @@ def compact_number(value):
     return re.sub(r"\s*([/-])\s*",r"\1",value.strip()).upper()
 
 
+PAYMENT_LABEL = re.compile(r"\b(?:termin p[łl]atno[śs]ci|payment (?:due )?date|due date)\b",re.I)
+
+
 def page_dates(lines, page):
     """Use labelled dates first, then a single place/date in the invoice masthead."""
     dates=set()
@@ -46,7 +49,7 @@ def page_dates(lines, page):
     for i,line in enumerate(lines):
         label=re.search(r"\b(?:d[ao]t[ao] wystawienia(?: faktury)?|issue date|date of issue)\s*:?\s*",line,re.I)
         if label:
-            tail=line[label.end():]
+            tail=PAYMENT_LABEL.split(line[label.end():], maxsplit=1)[0]
             # KSeF can print a legal citation, issue date and supply date in one line.
             tail=re.split(r"\b(?:data|termin płatności|payment date|sale date)\b",tail,flags=re.I)[0]
             direct=re.search(r":\s*(\d{4}[./-]\d{2}[./-]\d{2}|\d{2}[./-]\d{2}[./-]\d{4})\s*$",tail)
@@ -57,12 +60,15 @@ def page_dates(lines, page):
             if inline:
                 dates.add(intake.issue_iso(inline[1]))
                 continue
-            for text in (tail, lines[i+1] if i+1<len(lines) else ""):
+            following = lines[i+1] if i+1<len(lines) and not PAYMENT_LABEL.search(line) else ""
+            for text in (tail, following):
+                if PAYMENT_LABEL.search(text):
+                    continue
                 hits=re.findall(r"\b(?:\d{4}[./-]\d{2}[./-]\d{2}|\d{2}[./-]\d{2}[./-]\d{4}|\d{1,2}\s+[a-ząćęłńóśźż]+\s+\d{4})\b",text,re.I)
                 if hits and not re.search(r"sprzedaży|płatności|dostawy|payment|termin|sale date",text,re.I):
                     dates.update(intake.issue_iso(h) for h in hits)
                     break
-        if i<6 and re.search(r"\b[A-ZŁŚŻŹĆÓĘĄŃ][a-ząćęłńóśźż]+,\s*\d{4}-\d\d-\d\d\s*$",line):
+        if i<6 and not PAYMENT_LABEL.search(line) and re.search(r"\b[A-ZŁŚŻŹĆÓĘĄŃ][a-ząćęłńóśźż]+,\s*\d{4}-\d\d-\d\d\s*$",line):
             header.add(intake.issue_iso(line.strip()[-10:]))
     if not dates:
         rect=page.rect
@@ -108,34 +114,6 @@ def prepare_items(fields):
         fields["items"]=rows
 
 
-def printed_vat(fields,page):
-    """Independent OCR of rate and three amounts on one row, only for exceptional VAT."""
-    from .validate import vat_matches,totals
-    candidates=[]
-    for i,r in enumerate(fields.get("items",[])):
-        try:
-            values=totals(r)
-        except ValueError:
-            continue
-        rate=r.get("rate")
-        if rate in ("23","8","5") and not vat_matches(values,rate):
-            candidates.append([i,rate,*(format(v,".2f") for v in values)])
-    if not candidates or page.rect.get_area()*(300/72)**2>22000000:
-        return
-    text=intake.tesseract(intake.image(page,300),psm=4)
-    for line in text.splitlines():
-        # A summary cannot prove an individual position.
-        if re.search(r"\b(?:razem|suma|total|podsumowanie)\b",line,re.I):
-            continue
-        rates=re.findall(r"\b(\d{1,2})\s*%",line)
-        amounts=re.findall(r"\b\d+[.,]\d{2}\b",line.replace(",","."))
-        for proof in candidates:
-            if rates==[proof[1]] and len(amounts)>=4 and amounts[-3:]==proof[2:]:
-                fields.setdefault("ocrPrintedVat",[]).append(proof)
-                candidates.remove(proof)
-                break
-
-
 def check_issue(data, result):
     """Compare explicitly labelled issue dates without another model call."""
     if result["status"] != "ok":
@@ -144,6 +122,7 @@ def check_issue(data, result):
     fields.pop("ocrPrintedVat",None)
     prepare_items(fields)
     dates = set()
+    labelled = set()
     ambiguous = False
     printed_ids=set()
     evidence = {k:[] for k in LABELS}
@@ -154,7 +133,6 @@ def check_issue(data, result):
                 if "idPages" in result:
                     from .regions import ocr_ids
                     result["idPages"][n]=ocr_ids(tsv)
-                printed_vat(fields,page)
                 for k,values in locate(tsv).items():
                     for value,box in values:
                         if value is not None:
@@ -181,9 +159,12 @@ def check_issue(data, result):
                     fields["duplicateMark"]=True
                 if n==1 and not dates:
                     dates.update(page_dates(text_lines,page))
-                row = intake.fields("\n".join(" ".join(words) for words in lines.values()))
+                # A header date or a bare "dnia" can corroborate Gemini, never replace it.
+                text = "\n".join(text_lines)
+                row = intake.fields(text)
                 if row.get("issue"):
                     dates.add(row["issue"])
+                    labelled.add(row["issue"])
                 if {"invalid_date","multiple_issue"} & set(row["issues"]):
                     ambiguous=True
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
@@ -206,12 +187,17 @@ def check_issue(data, result):
         value = intake.issue_iso(model)
     except ValueError:
         value = ""
+    # A missing read is different from a conflicting date, even in a malformed string.
+    ocr_only = (not value and not ambiguous and len(labelled) == 1 and dates == labelled
+                and not re.search(r"\d", model))
+    if ocr_only:
+        value = next(iter(labelled))
     confirmed = bool(value and not ambiguous and dates == {value})
     if not confirmed:
         review.append("issue")
     result["fields"]["ocrEvidence"]=evidence
     result["fields"]["ocrReview"]=review
-    result["issueCheck"] = dict(model=model, local=sorted(dates), printed_ids=sorted(printed_ids), ambiguous=ambiguous, confirmed=confirmed)
+    result["issueCheck"] = dict(model=model, ocrOnly=ocr_only, labelled=sorted(labelled), local=sorted(dates), printed_ids=sorted(printed_ids), ambiguous=ambiguous, confirmed=confirmed)
     result["fields"]["issue"] = value
     if not confirmed or review:
         result["status"] = "review"

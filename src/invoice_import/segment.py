@@ -139,6 +139,9 @@ def compare(hint, fields, check):
         printed=check.get("printed_ids",[])
         if expected != fields.get(role) and not (fields.get(role) in printed and expected not in printed):
             review.append(role)
+    # The boundary pass is secondary to an independently confirmed invoice date.
+    if check.get("confirmed"):
+        return
     if "issue" not in confirmed and hint["issue"] and hint["issue"] != fields.get("issue"):
         review.append("issue")
     elif (hint["status"]=="complete" and number and compact_number(hint["number"])==number

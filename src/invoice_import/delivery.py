@@ -92,7 +92,8 @@ def _record(session,row):
         require(date.fromisoformat(iso).isoformat()==iso,"date")
     require(doc.get("payment")=="transfer","payment")
     require(dates["vatPeriod"]==dates["issue"][:7],"vat_period")
-    require(all(g["rate"] in ("23","8","5","0","ZW") for g in doc["vatGroups"]),"unsupported_vat")
+    from .validate import vat_rate
+    require(all(vat_rate(g["rate"]) in ("23","8","5","0","ZW") for g in doc["vatGroups"]),"unsupported_vat")
     require(row["postings"] and not row["issues"] and row["status"]=="draft","review")
     return dict(doc=doc,direction=direction,policy=policy,card=card,postings=row["postings"])
 

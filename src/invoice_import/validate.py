@@ -1,6 +1,5 @@
 """Conservative field checks for the in-memory dry run."""
 import re
-from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 
 from .domain import require
@@ -31,44 +30,72 @@ def vat_matches(values,rate):
     return vat in (direct,inverse)
 
 
-def breakdown(rows, currency, groups, *, printed=(), checked_items=None):
-    by_rate = defaultdict(lambda: [Decimal(0)] * 3)
-    if not isinstance(rows, list):
-        raise ValueError
-    for index,row in enumerate(rows):
-        if not isinstance(row, dict) or row.get("currency", currency) != currency:
-            raise ValueError
-        rate = row.get("rate")
-        if rate not in ("23", "8", "5", "0", "ZW", "NP") or groups and rate in by_rate:
-            raise ValueError
+def vat_rate(value):
+    """Canonical rate for the domestic invoice summary. Keep 0, ZW and NP distinct."""
+    require(isinstance(value, str), "rate")
+    rate = " ".join(value.upper().split())
+    combined = re.fullmatch(r"(23|8)\s*%?\s*LUB\s*(22|7)\s*%?", rate)
+    if combined and combined.groups() in (("23", "22"), ("8", "7")):
+        return combined[1]
+    if rate in ("ZWOLNIONE OD PODATKU", "ZWOLNIONE", "ZW."):
+        return "ZW"
+    if rate in ("N.P.", "NP.", "NIE PODLEGA", "NIE PODLEGA OPODATKOWANIU"):
+        return "NP"
+    return rate.removesuffix("%").strip()
+
+
+def breakdown(rows, currency):
+    """Read the printed VAT summary, once per normalized rate."""
+    require(isinstance(rows, list) and rows, "missing_groups")
+    groups = {}
+    for row in rows:
+        require(isinstance(row, dict) and row.get("currency", currency) == currency, "currency")
+        rate = vat_rate(row.get("rate"))
+        require(rate in ("23", "8", "5", "0", "ZW", "NP"), "unsupported_vat")
+        require(rate not in groups, "duplicate_rate")
         values = totals(row)
-        if rate in ("0", "ZW", "NP") and values[1]:
-            raise ValueError
-        if rate.isdigit() and not vat_matches(values,rate):
-            # A printed VAT subtotal can be the exact sum of individually rounded lines.
-            if groups:
-                require(checked_items and tuple(checked_items.get(rate,()))==values, "Розбіжність VAT")
-            else:
-                proof=[index,rate,*(format(v,".2f") for v in values)]
-                expected=(values[0]*Decimal(rate)/100).quantize(Decimal(".01"),rounding=ROUND_HALF_UP)
-                require(proof in printed and abs(expected-values[1])==Decimal(".01"), "Розбіжність VAT")
-        for i, value in enumerate(values):
-            by_rate[rate][i] += value
-    return by_rate
+        if rate in ("0", "ZW", "NP"):
+            require(not values[1], "Розбіжність VAT")
+        else:
+            require(vat_matches(values, rate), "Розбіжність VAT")
+        groups[rate] = values
+    return groups
 
 
 def reconcile(doc):
-    """Check supplied totals without changing the source or inferring missing rows."""
+    """Compare invoice totals with VAT groups, independently of items and balances."""
     with localcontext() as ctx:
         ctx.prec = 40
         total = totals(doc)
         require(total[0] > 0, "Потрібна додатна сума netto")
-        items = breakdown(doc.get("items"), doc.get("currency"), False, printed=doc.get("ocrPrintedVat",()))
-        groups = breakdown(doc.get("vatGroups"), doc.get("currency"), True, checked_items=items)
-        require(items and items == groups, "Розбіжність позицій і груп VAT")
-        require(tuple(map(sum, zip(*items.values()))) == total, "Розбіжність підсумків")
-        if doc.get("payable") is not None:
-            require(amount(doc["payable"]) == total[2], "Перевірте суму до сплати")
+        groups = breakdown(doc.get("vatGroups"), doc.get("currency"))
+        require(tuple(map(sum, zip(*groups.values()))) == total, "Розбіжність підсумків")
+
+
+def drop_breakdown(fields):
+    """Receipts list a campaign and then its parts: keep campaigns when that gives exactly the total."""
+    rows=fields.get("items") or []
+    try:
+        values=[amount(r.get("gross")) for r in rows]
+        total=amount(fields.get("gross"))
+    except (ValueError,AttributeError):
+        return
+    if total<=0 or sum(values)!=2*total:
+        return
+    kept=[]
+    i=0
+    while i<len(rows):
+        rest=Decimal(0)
+        j=i+1
+        while j<len(rows) and rest<values[i]:
+            rest+=values[j]
+            j+=1
+        if rest!=values[i]:
+            return
+        kept.append(rows[i])
+        i=j
+    fields.setdefault("autoFix",[]).append(dict(field="items",before=str(len(rows)),after=str(len(kept))))
+    fields["items"]=kept
 
 
 def line_mismatch(row):

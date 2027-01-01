@@ -51,7 +51,14 @@ def tesseract(png, *, tsv=False, psm=6):
 MONTHS_PL = "stycznia lutego marca kwietnia maja czerwca lipca sierpnia września października listopada grudnia".split()
 
 
+MONTHS_UA = "січ лют бер кві тра чер лип сер вер жов лис гру".split()
+
+
 def issue_iso(value):
+    # Payment receipts: "31 жовт. 2026 р., 20:08".
+    receipt = re.fullmatch(r"(\d{1,2})\s+([а-яіїє]{3,})\.?\s+(\d{4})(?:\s*р\.?)?(?:,?\s*\d{1,2}:\d{2})?", value.strip().lower())
+    if receipt and receipt[2][:3] in MONTHS_UA:
+        return date(int(receipt[3]), MONTHS_UA.index(receipt[2][:3])+1, int(receipt[1])).isoformat()
     written = re.fullmatch(r"(\d{1,2})\s+([a-ząćęłńóśźż]+)\s+(\d{4})(?:\s*r\.?)?", value.strip().lower())
     if written and written[2] in MONTHS_PL:
         return date(int(written[3]), MONTHS_PL.index(written[2])+1, int(written[1])).isoformat()
@@ -61,6 +68,13 @@ def issue_iso(value):
     if len(parts[0]) == 2:
         parts.reverse()
     return date.fromisoformat("-".join(parts)).isoformat()
+
+
+# Require the issue label itself. KSeF may insert a statutory citation before the colon.
+ISSUE_LABEL = (r"\b(?:data wystawienia(?: faktury)?|issue date|date of issue)"
+               r"(?:[ \t]*,[ \t]*z zastrzeżeniem art\.? 106na ust\.? 1 ustawy)?")
+ISSUE_DATE = (ISSUE_LABEL + r"[ \t]*:?[ \t]*(?:\n[ \t]*)?"
+              r"(\d{4}[./-]\d\d[./-]\d\d|\d\d[./-]\d\d[./-]\d{4})\b")
 
 
 def fields(text):
@@ -83,8 +97,7 @@ def fields(text):
         "seller": r"(?:sprzedawca|seller) *:? *(?:nip *:?)? *((?:pl *)?[0-9 -]+)",
         "buyer": r"(?:nabywca|buyer) *:? *(?:nip *:?)? *((?:pl *)?[0-9 -]+)",
         "part": r"(?:strona|page|str\.) *:? *(\d{1,4}) *(?:/|z|of) *(\d{1,4})\b",
-        "issue": (r"\b(?:data wystawienia(?: faktury)?|issue date|date of issue)\s*:?\s*"
-                  r"(\d{4}[./-]\d\d[./-]\d\d|\d\d[./-]\d\d[./-]\d{4})\b"),
+        "issue": ISSUE_DATE,
     }
     codes = set(re.findall(r"\b[a-z0-9]{10}-[0-9]{8}-[a-z0-9]{12}-[a-z0-9]{2}\b",text))
     if len(codes)==1:
@@ -96,8 +109,7 @@ def fields(text):
                 name = re.search(r"(?im)^\s*(?:nazwa|imię i nazwisko)\s*:\s*([^\n]+)",chunk[1])
                 if name:
                     result[role+"Name"] = name[1].strip()[:200]
-        patterns.update(number=r"numer faktury:\s*([^\n]+)",
-                        issue=r"data wystawienia[^\n:]*:\s*(\d\d\.\d\d\.\d{4})\b")
+        patterns["number"] = r"numer faktury:\s*([^\n]+)"
         for role, label in (("seller","sprzedawca"),("buyer","nabywca")):
             patterns[role] = rf"(?m)^{label}\s*(?:prefiks vat:\s*pl\s*)?nip:\s*(\d{{10}})\b"
     if (ksef or "ksef" in text) and re.search(r"\n *\d{1,4} z \d{1,4}$",text):
@@ -106,6 +118,12 @@ def fields(text):
         patterns["part"] = r"(?:^|\n) *(\d{1,4}) z (\d{1,4})$"
     for key, pattern in patterns.items():
         found = re.findall(pattern, text)
+        if key == "issue":
+            found = list(dict.fromkeys(found))
+            # Multiple unlabelled date values beside one label are not a unique issue date.
+            if re.search(ISSUE_DATE + r"[ \t,;|/-]+\d{2,4}[./-]\d\d[./-]\d{2,4}\b", text):
+                issues.append("multiple_issue")
+                continue
         if len(found) > 1:
             issues.append("multiple_" + key)
         elif found:

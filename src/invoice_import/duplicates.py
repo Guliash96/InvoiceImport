@@ -42,7 +42,7 @@ def signature(doc):
                 year=year, ksef=ksef, kind=doc["kind"],
                 original=doc.get("originalRef"), dates=doc.get("dates"),
                 currency=doc.get("currency"), amounts=amounts,
-                items=doc.get("items") or [], vatGroups=doc.get("vatGroups") or [])
+                vatGroups=doc.get("vatGroups") or [])
 
 
 def compare(a, b):
@@ -65,7 +65,7 @@ def compare(a, b):
             if not name_match and (gross is None or gross != b["amounts"][-1]):
                 return None
             return "duplicate_candidate"
-    fields = ("ksef", "number", "kind", "original", "currency", "items", "vatGroups")
+    fields = ("ksef", "number", "kind", "original", "currency", "vatGroups")
     if (any(k in b["details"] and b["details"][k] != v for k, v in a["details"].items())
             or any(a[k] and b[k] and a[k] != b[k] for k in fields)
             or any(x and y and x != y for x, y in pairs)
